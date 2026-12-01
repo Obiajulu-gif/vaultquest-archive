@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { PrismaClient } from "@prisma/client";
 import { createLogger } from "../logger.js";
 import { AppError } from "../errors.js";
@@ -16,7 +18,7 @@ export const REPAIR_PHASES = [
 
 export type RepairPhase = (typeof REPAIR_PHASES)[number];
 
-export type RepairJobStatus = "queued" | "running" | "paused" | "completed" | "failed";
+export type RepairJobStatus = "queued" | "running" | "paused" | "cancelled" | "completed" | "failed";
 
 export interface RepairCheckpoint {
   jobId: string;
@@ -314,6 +316,62 @@ export class InMemoryRepairCheckpointStore implements RepairCheckpointStore {
   }
 }
 
+/**
+ * Durable checkpoint store backed by one JSON file per job.
+ *
+ * Writes are atomic (temp file + rename) so an interrupted process cannot leave
+ * a half-written checkpoint behind. The job id is restricted to a safe filename
+ * character set to prevent path traversal from CLI input.
+ */
+export class FileRepairCheckpointStore implements RepairCheckpointStore {
+  constructor(private readonly directory: string) {}
+
+  private filePath(jobId: string): string {
+    if (!/^[A-Za-z0-9._-]+$/.test(jobId)) {
+      throw AppError.validation(`Invalid repair job id '${jobId}'`);
+    }
+    return join(this.directory, `${jobId}.json`);
+  }
+
+  async save(checkpoint: RepairCheckpoint): Promise<void> {
+    const target = this.filePath(checkpoint.jobId);
+    await mkdir(this.directory, { recursive: true });
+    const temporary = `${target}.${process.pid}.tmp`;
+    const payload = JSON.stringify(
+      { ...checkpoint, updatedAt: new Date().toISOString() },
+      null,
+      2
+    );
+    await writeFile(temporary, payload, "utf8");
+    await rename(temporary, target);
+  }
+
+  async get(jobId: string): Promise<RepairCheckpoint | null> {
+    try {
+      const raw = await readFile(this.filePath(jobId), "utf8");
+      return JSON.parse(raw) as RepairCheckpoint;
+    } catch (err: any) {
+      if (err?.code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  async list(options?: { status?: RepairJobStatus; limit?: number }): Promise<RepairCheckpoint[]> {
+    await mkdir(this.directory, { recursive: true });
+    const files = (await readdir(this.directory)).filter((file) => file.endsWith(".json"));
+    const checkpoints: RepairCheckpoint[] = [];
+    for (const file of files) {
+      const raw = await readFile(join(this.directory, file), "utf8");
+      checkpoints.push(JSON.parse(raw) as RepairCheckpoint);
+    }
+    checkpoints.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const filtered = options?.status
+      ? checkpoints.filter((checkpoint) => checkpoint.status === options.status)
+      : checkpoints;
+    return filtered.slice(0, options?.limit ?? 50);
+  }
+}
+
 // ─── Resumable Repair Engine ────────────────────────────────────────────────
 
 export class ResumableRepairEngine {
@@ -321,6 +379,7 @@ export class ResumableRepairEngine {
   private readonly checkpointStore: RepairCheckpointStore;
   private activeJobs = new Set<string>();
   private pauseFlags = new Set<string>();
+  private cancelFlags = new Set<string>();
 
   constructor(options: {
     dataSource: RepairDataSource;
@@ -376,7 +435,7 @@ export class ResumableRepairEngine {
       throw new AppError(ERROR_CODES.NOT_FOUND, 404, `Repair job checkpoint '${jobId}' not found`);
     }
 
-    if (checkpoint.status === "completed") {
+    if (checkpoint.status === "completed" || checkpoint.status === "cancelled") {
       return checkpoint; // Idempotent: already complete
     }
 
@@ -396,6 +455,19 @@ export class ResumableRepairEngine {
   /**
    * Signals an active job to pause at the next batch boundary.
    */
+  async cancelJob(jobId: string): Promise<RepairCheckpoint | null> {
+    const cp = await this.checkpointStore.get(jobId);
+    if (!cp || cp.status === "completed" || cp.status === "cancelled") return cp;
+    this.cancelFlags.add(jobId);
+    if (!this.activeJobs.has(jobId)) {
+      cp.status = "cancelled";
+      cp.updatedAt = new Date().toISOString();
+      await this.checkpointStore.save(cp);
+      this.cancelFlags.delete(jobId);
+    }
+    return this.checkpointStore.get(jobId);
+  }
+
   async pauseJob(jobId: string): Promise<RepairCheckpoint | null> {
     this.pauseFlags.add(jobId);
     const cp = await this.checkpointStore.get(jobId);
@@ -434,6 +506,12 @@ export class ResumableRepairEngine {
       const activePhases = startPhaseIdx === -1 ? phases : phases.slice(startPhaseIdx);
 
       for (const phase of activePhases) {
+        if (this.cancelFlags.has(checkpoint.jobId)) {
+          checkpoint.status = "cancelled";
+          checkpoint.updatedAt = new Date().toISOString();
+          await this.checkpointStore.save(checkpoint);
+          break;
+        }
         if (this.pauseFlags.has(checkpoint.jobId)) {
           checkpoint.status = "paused";
           await this.checkpointStore.save(checkpoint);
@@ -451,7 +529,7 @@ export class ResumableRepairEngine {
         }
 
         // Phase finished: reset cursor for next phase unless paused
-        if (!this.pauseFlags.has(checkpoint.jobId)) {
+        if (!this.pauseFlags.has(checkpoint.jobId) && !this.cancelFlags.has(checkpoint.jobId)) {
           checkpoint.cursor = null;
           await this.checkpointStore.save(checkpoint);
         } else {
@@ -459,7 +537,11 @@ export class ResumableRepairEngine {
         }
       }
 
-      if (!this.pauseFlags.has(checkpoint.jobId)) {
+      if (this.cancelFlags.has(checkpoint.jobId)) {
+        checkpoint.status = "cancelled";
+        checkpoint.updatedAt = new Date().toISOString();
+        await this.checkpointStore.save(checkpoint);
+      } else if (!this.pauseFlags.has(checkpoint.jobId)) {
         checkpoint.status = "completed";
         checkpoint.completedAt = new Date().toISOString();
         await this.checkpointStore.save(checkpoint);
@@ -472,6 +554,7 @@ export class ResumableRepairEngine {
     } finally {
       this.activeJobs.delete(checkpoint.jobId);
       this.pauseFlags.delete(checkpoint.jobId);
+      this.cancelFlags.delete(checkpoint.jobId);
     }
 
     return checkpoint;
@@ -483,7 +566,7 @@ export class ResumableRepairEngine {
     let hasMore = true;
 
     while (hasMore) {
-      if (this.pauseFlags.has(checkpoint.jobId)) break;
+      if (this.pauseFlags.has(checkpoint.jobId) || this.cancelFlags.has(checkpoint.jobId)) break;
 
       const batch = await this.dataSource.fetchStaleActions(
         checkpoint.cursor,
@@ -539,7 +622,7 @@ export class ResumableRepairEngine {
     let hasMore = true;
 
     while (hasMore) {
-      if (this.pauseFlags.has(checkpoint.jobId)) break;
+      if (this.pauseFlags.has(checkpoint.jobId) || this.cancelFlags.has(checkpoint.jobId)) break;
 
       const batch = await this.dataSource.fetchStalePendingEvents(
         checkpoint.cursor,
@@ -589,7 +672,7 @@ export class ResumableRepairEngine {
     let hasMore = true;
 
     while (hasMore) {
-      if (this.pauseFlags.has(checkpoint.jobId)) break;
+      if (this.pauseFlags.has(checkpoint.jobId) || this.cancelFlags.has(checkpoint.jobId)) break;
 
       const batch = await this.dataSource.fetchUnresolvedSettlements(
         checkpoint.cursor,

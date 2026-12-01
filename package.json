@@ -38,7 +38,7 @@
     "canvas-confetti": "^1.9.4",
     "framer-motion": "^11.15.0",
     "lucide-react": "^0.460.0",
-    "next": "^16.4.6",
+    "next": "^16.4.1",
     "next-i18next": "^15.4.1",
     "next-themes": "^0.4.4",
     "react": "^18.3.1",
@@ -64,8 +64,7 @@
     "jsdom": "^25.0.1",
     "postcss": "^8.5.23",
     "tailwindcss": "^3.4.17",
-    "vite": "^6.4.6",
-    "vitest": "^4.1.12"
+    "vitest": "^3.2.6"
   },
   "pnpm": {
     "overrides": {

@@ -6,6 +6,7 @@ import { QuestService } from "./services/questService.js";
 import { BackupService } from "./services/backupService.js";
 import type { StellarIndexer } from "./services/stellarIndexer.js";
 import { pingDatabase } from "./db.js";
+import { withWorkerCorrelation } from "./utils/workerCorrelation.js";
 
 export function startReconcilerCron(opts: {
   prisma: PrismaClient;
@@ -15,12 +16,14 @@ export function startReconcilerCron(opts: {
 }): cron.ScheduledTask {
   const schedule = opts.schedule ?? "*/1 * * * *";
   const task = cron.schedule(schedule, async () => {
-    try {
-      const result = await sweepOrphans(opts.prisma, { ttlMinutes: opts.ttlMinutes });
-      opts.logger.info({ result }, "reconciler sweep complete");
-    } catch (err) {
-      opts.logger.error({ err }, "reconciler sweep failed");
-    }
+    await withWorkerCorrelation(opts.logger, "reconciler", async (log) => {
+      try {
+        const result = await sweepOrphans(opts.prisma, { ttlMinutes: opts.ttlMinutes });
+        log.info({ result }, "reconciler sweep complete");
+      } catch (err) {
+        log.error({ err }, "reconciler sweep failed");
+      }
+    });
   });
   return task;
 }
@@ -41,13 +44,15 @@ export function startQuestCron(opts: {
   const questService = new QuestService(opts.prisma);
 
   const task = cron.schedule(schedule, async () => {
-    const since = new Date(Date.now() - lookbackMinutes * 60 * 1000);
-    try {
-      const result = await questService.evaluateRecent(since);
-      opts.logger.info({ result }, "quest evaluation sweep complete");
-    } catch (err) {
-      opts.logger.error({ err }, "quest evaluation sweep failed");
-    }
+    await withWorkerCorrelation(opts.logger, "quests", async (log) => {
+      const since = new Date(Date.now() - lookbackMinutes * 60 * 1000);
+      try {
+        const result = await questService.evaluateRecent(since);
+        log.info({ result }, "quest evaluation sweep complete");
+      } catch (err) {
+        log.error({ err }, "quest evaluation sweep failed");
+      }
+    });
   });
   return task;
 }
@@ -66,16 +71,18 @@ export function startIndexerCron(opts: {
 }): cron.ScheduledTask {
   const schedule = opts.schedule ?? "*/1 * * * *";
   const task = cron.schedule(schedule, async () => {
-    try {
-      if (!(await pingDatabase(opts.prisma))) {
-        opts.logger.warn({}, "indexer tick skipped: database unreachable");
-        return;
+    await withWorkerCorrelation(opts.logger, "indexer", async (log) => {
+      try {
+        if (!(await pingDatabase(opts.prisma))) {
+          log.warn({}, "indexer tick skipped: database unreachable");
+          return;
+        }
+        const result = await opts.indexer.tick();
+        log.info({ result }, "indexer tick complete");
+      } catch (err) {
+        log.error({ err }, "indexer tick failed");
       }
-      const result = await opts.indexer.tick();
-      opts.logger.info({ result }, "indexer tick complete");
-    } catch (err) {
-      opts.logger.error({ err }, "indexer tick failed");
-    }
+    });
   });
   return task;
 }

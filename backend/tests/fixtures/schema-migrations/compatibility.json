@@ -1,0 +1,9 @@
+[
+  {"name": "fully migrated database", "database": "20261123002425", "indexer": "20261123002425", "compatible": true},
+  {"name": "previous release, not yet migrated", "database": "20261001000001", "indexer": "20261001000001", "compatible": true},
+  {"name": "oldest supported", "database": "20260725000002", "indexer": "20260725000002", "compatible": true},
+  {"name": "unlisted stamp inside the window", "database": "20260801000000", "indexer": "20260801000000", "compatible": true},
+  {"name": "older than the oldest supported", "database": "20260423000000", "indexer": "20260725000002", "compatible": false},
+  {"name": "newer than this build", "database": "29991231235959", "indexer": "20261123002425", "compatible": false},
+  {"name": "database version unreadable", "database": "unknown", "indexer": "20261123002425", "compatible": false}
+]

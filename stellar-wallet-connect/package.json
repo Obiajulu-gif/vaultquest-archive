@@ -7,12 +7,18 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./core/env": "./src/core/env.ts",
     "./src/components/WalletConnectionStatus": "./src/components/WalletConnectionStatus.tsx",
     "./src/core/store": "./src/core/store.ts",
     "./src/core/walletService": "./src/core/walletService.ts",
     "./src/vault": "./src/vault/index.ts",
+    "./src/vault/hooks": "./src/vault/hooks.ts",
+    "./src/vault/data/apiClient": "./src/vault/data/apiClient.ts",
+    "./src/vault/data/config": "./src/vault/data/config.ts",
+    "./vault/data/config": "./src/vault/data/config.ts",
     "./src/vault/components/ActivityExport": "./src/vault/components/ActivityExport.tsx",
     "./src/vault/components/OnboardingChecklist": "./src/vault/components/OnboardingChecklist.tsx",
+    "./src/vault/data/consistency": "./src/vault/data/consistency.ts",
     "./src/lib/wallets": "./src/lib/wallets.ts"
   },
   "scripts": {
@@ -30,12 +36,12 @@
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^6.6.3",
-    "@testing-library/react": "^14.3.1",
+    "@testing-library/react": "^15.0.7",
     "@testing-library/user-event": "^14.5.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "jsdom": "^25.0.1",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "vitest": "^4.1.12"
   }
 }

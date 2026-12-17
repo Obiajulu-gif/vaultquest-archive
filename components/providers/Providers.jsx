@@ -11,6 +11,9 @@ import { readStoredRpc, RPC_UPDATED_EVENT } from "@/lib/customRpc";
 import { getStoredLocale, setStoredLocale, normalizeLocale } from "@/lib/locale";
 import { createWagmiConfig } from "@/lib/wagmi";
 import { TransactionToastProvider } from "@/hooks/useTransactionToast";
+import { ensureVaultCacheSync } from "@vaultquest/stellar-wallet-connect/src/vault/data/consistency";
+
+import { ToastProvider } from "@/components/providers/ToastProvider";
 
 function ProvidersInner({ children }) {
   const { i18n } = useTranslation("common");
@@ -40,6 +43,13 @@ function ProvidersInner({ children }) {
   }, []);
 
   useEffect(() => {
+    // #749 — wire cross-tab / cross-device dashboard consistency for the vault
+    // query cache (BroadcastChannel + snapshot rehydration). Idempotent;
+    // returns immediately during SSR or when already wired.
+    ensureVaultCacheSync();
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined") return;
     const storedLocale = getStoredLocale(window.localStorage);
     const nextLocale = normalizeLocale(i18n.resolvedLanguage || i18n.language || storedLocale);
@@ -57,7 +67,9 @@ function ProvidersInner({ children }) {
       <WagmiProvider key={configVersion} config={wagmiConfig}>
         <QueryClientProvider client={queryClient}>
           <RainbowKitProvider>
-            <TransactionToastProvider>{children}</TransactionToastProvider>
+            <TransactionToastProvider>
+              <ToastProvider>{children}</ToastProvider>
+            </TransactionToastProvider>
           </RainbowKitProvider>
         </QueryClientProvider>
       </WagmiProvider>

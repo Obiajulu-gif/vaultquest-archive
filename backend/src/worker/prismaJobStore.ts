@@ -57,6 +57,11 @@ export class PrismaJobStore implements JobStore {
     }
   }
 
+  async findByIdempotencyKey(idempotencyKey: string) {
+    const row = await this.prisma.backgroundJob.findUnique({ where: { idempotencyKey } });
+    return row ? toRecord(row) : null;
+  }
+
   async claim({ workerId, now, visibilityTimeoutMs, limit }: ClaimOptions) {
     const cutoff = new Date(now.getTime() - visibilityTimeoutMs);
     const candidates = await this.prisma.backgroundJob.findMany({

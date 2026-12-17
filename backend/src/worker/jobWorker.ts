@@ -15,12 +15,15 @@ export interface JobQueueOptions {
   backpressureManager?: QueueBackpressureManager;
 }
 
+type EnqueueResult<P> = { job: JobRecord<P>; created: boolean; dropped?: boolean; reason?: string };
+
 /** Producer/inspection side: enqueue jobs and look at their state. */
 export class JobQueue {
   readonly store: JobStore;
   readonly policy: RetryPolicy;
   readonly backpressureManager?: QueueBackpressureManager;
   private readonly now: () => Date;
+  private admissionChain: Promise<unknown> = Promise.resolve();
 
   constructor(opts: JobQueueOptions) {
     this.store = opts.store;
@@ -33,17 +36,32 @@ export class JobQueue {
   async enqueue<P>(
     input: EnqueueInput<P>,
     options?: AdmissionOptions
-  ): Promise<{ job: JobRecord<P>; created: boolean; dropped?: boolean; reason?: string }> {
-    if (this.backpressureManager) {
-      const admission = await this.backpressureManager.checkAdmission(input.type, options);
+  ): Promise<EnqueueResult<P>> {
+    const insert = () =>
+      this.store.enqueue(
+        { ...input, maxAttempts: input.maxAttempts ?? this.policy.maxAttempts },
+        this.now()
+      ) as Promise<EnqueueResult<P>>;
+    const manager = this.backpressureManager;
+    if (!manager) return insert();
+
+    // #1211: the depth check and the insert must not interleave, or a burst
+    // reads the same depth and overshoots the bound.
+    return this.oneAtATime<EnqueueResult<P>>(async () => {
+      const existing = await this.store.findByIdempotencyKey?.(input.idempotencyKey);
+      if (existing) return { job: existing as JobRecord<P>, created: false };
+      const admission = await manager.checkAdmission(input.type, options);
       if (!admission.admitted) {
         return { job: null as any, created: false, dropped: true, reason: admission.reason };
       }
-    }
-    return this.store.enqueue(
-      { ...input, maxAttempts: input.maxAttempts ?? this.policy.maxAttempts },
-      this.now()
-    ) as Promise<{ job: JobRecord<P>; created: boolean }>;
+      return insert();
+    });
+  }
+
+  private oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.admissionChain.then(task);
+    this.admissionChain = run.catch(() => undefined);
+    return run;
   }
 
   getJob(id: string): Promise<JobRecord | null> {

@@ -785,6 +785,13 @@ export const ERROR_CATALOG: Record<ErrorCode, ErrorDescriptor> = {
     recovery: "Specify a valid destination address or allowlisted webhook target.",
     exposeMessage: true
   },
+  [ERROR_CODES.PAYLOAD_TOO_LARGE]: {
+    category: "validation",
+    retryable: false,
+    userMessage: "The request payload exceeds the allowed size.",
+    recovery: "Reduce the number of records or the payload size and submit again.",
+    exposeMessage: true
+  },
   [ERROR_CODES.OPERATION_CANCELLED]: {
     category: "conflict",
     retryable: false,

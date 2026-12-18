@@ -9,6 +9,11 @@ import type { CacheService, IndexerCheckpoint } from "./cacheService.js";
 import { Amount, InvalidAmountError } from "../amount.js";
 import type { RawHorizonEvent } from "./stellarIndexer.js";
 import { appendEventLog } from "./eventLogIntegrity.js";
+import {
+  findNegativeBalances,
+  payoutBelongsToWallet,
+  type PortfolioInvariantViolation
+} from "./portfolioInvariants.js";
 
 // #504 — getPortfolioSummary previously read payload.token/asset with a
 // hardcoded "USDC" fallback whenever it was missing. Today there is
@@ -1019,6 +1024,7 @@ export class LedgerService {
     const poolBalances: Record<string, { balance: Amount; token: string }> = {};
     let totalClaimed: Amount | null = null;
     let invalidActionCount = 0;
+    const violations: PortfolioInvariantViolation[] = [];
 
     const confirmedActions = actions.filter((a) => a.status === "confirmed");
     for (const action of confirmedActions) {
@@ -1046,6 +1052,12 @@ export class LedgerService {
         // column, or the event decode failed silently upstream) is excluded
         // rather than trusting an unverified actionPayload amount.
         invalidActionCount++;
+        continue;
+      }
+      // #1216: a claim whose finalized event paid another wallet is not this wallet's.
+      if (action.actionType === "claim" && verified && !payoutBelongsToWallet(verified, walletAddress)) {
+        invalidActionCount++;
+        violations.push({ rule: "PAYOUT_RECIPIENT_MATCH", vault_id: vaultId, action_id: action.id });
         continue;
       }
       const amountSource = isPayoutAction && verified ? verified : payload;
@@ -1085,6 +1097,8 @@ export class LedgerService {
         totalClaimed = totalClaimed ? totalClaimed.add(amount) : amount;
       }
     }
+
+    violations.push(...findNegativeBalances(poolBalances));
 
     let totalDeposits: Amount | null = null;
     const activePositions = Object.entries(poolBalances)
@@ -1129,6 +1143,7 @@ export class LedgerService {
       pending_rewards: 0,
       claimable_amount: Number((totalClaimed ?? Amount.zero(DEFAULT_POOL_ASSET_CODE, DEFAULT_POOL_ASSET_DECIMALS)).raw),
       invalid_action_count: invalidActionCount,
+      invariant_violations: violations,
       recent_activity: recentActivity
     };
   }

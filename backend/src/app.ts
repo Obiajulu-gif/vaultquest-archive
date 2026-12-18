@@ -95,6 +95,8 @@ import { securityRevocationRoutes } from "./routes/securityRevocation.js";
 import { configureTelemetry } from "./services/telemetry.js";
 import { type JobStore } from "./worker/jobStore.js";
 import { JobQueue, JobWorker } from "./worker/jobWorker.js";
+import { QueueBackpressureManager } from "./worker/queueBackpressure.js";
+import { enqueueWithRetry } from "./worker/enqueueWithRetry.js";
 import {
   JOB_TYPES,
   createJobHandlers,
@@ -349,7 +351,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   const jobQueue =
     deps.jobQueue ||
-    (deps.jobStore ? new JobQueue({ store: deps.jobStore }) : undefined);
+    (deps.jobStore
+      ? new JobQueue({
+          store: deps.jobStore,
+          backpressureManager: new QueueBackpressureManager(deps.jobStore),
+        })
+      : undefined);
   if (jobQueue) {
     const worker = new JobWorker({
       queue: jobQueue,
@@ -371,12 +378,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (actionType !== "select_winner") return;
     if (jobQueue) {
       // Retryable and observable: failures land in the dead-letter state with context.
-      jobQueue
-        .enqueue({
-          type: JOB_TYPES.DRAW_PROOF_GENERATE,
-          payload: { actionId },
-          idempotencyKey: drawProofJobKey(actionId),
-        })
+      enqueueWithRetry(jobQueue, {
+        type: JOB_TYPES.DRAW_PROOF_GENERATE,
+        payload: { actionId },
+        idempotencyKey: drawProofJobKey(actionId),
+      })
         .catch((err) => {
           deps.logger?.error(
             { err, actionId },

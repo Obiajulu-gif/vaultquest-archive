@@ -8,6 +8,7 @@
  */
 
 import type { LedgerService, ReconcileEventInput } from "./ledger.js";
+import { maxCursor, partitionForResume } from "./eventOrdering.js";
 import { withRetry, type RetryOptions } from "../utils/retry.js";
 import type { Logger } from "pino";
 import { rpc as StellarRpc, xdr as StellarXdr, scValToNative } from "@stellar/stellar-sdk";
@@ -390,11 +391,14 @@ export class StellarIndexer {
    */
   async processRawEvents(rawEvents: RawHorizonEvent[]): Promise<IndexResult> {
     const { ledger, decoder } = this.opts;
-    const ordered = [...rawEvents].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    // #1276: canonical numeric order (not string order) and a resume
+    // watermark, so a restarted indexer or a failed-over RPC that re-delivers
+    // already-committed events can neither reorder nor rewind the cursor.
+    const { fresh: ordered, stale } = partitionForResume(rawEvents, this.cursor);
     // Persist the original bytes and their manifest before decoding or writing any projection.
     await ledger.appendChainEvents(ordered);
     let imported = 0;
-    let duplicates = 0;
+    let duplicates = stale.length;
     let quarantined = 0;
     let latestLedger: number | null = null;
     const seen = new Set<string>();
@@ -411,7 +415,7 @@ export class StellarIndexer {
         }
         imported += pending.length;
       }
-      if (pendingTip) { this.cursor = pendingTip.id; latestLedger = pendingTip.ledger; }
+      if (pendingTip) { this.cursor = maxCursor(this.cursor, pendingTip.id); latestLedger = pendingTip.ledger; }
       pending = [];
       pendingTip = null;
     };
@@ -443,7 +447,7 @@ export class StellarIndexer {
         } else {
           this.opts.logger?.warn({ eventId: raw.id, contractId: raw.contractId }, "indexer: refusing registry event from an untrusted factory");
         }
-        this.cursor = raw.id;
+        this.cursor = maxCursor(this.cursor, raw.id);
         latestLedger = raw.ledger;
       } else {
         if (seenTransactions.has(raw.txHash)) { duplicates++; pendingTip = raw; continue; }

@@ -1,4 +1,5 @@
 import { AppError } from "../errors.js";
+import { ERROR_CODES } from "../constants.js";
 import { savedPoolRecord } from "../schemas/savedPools.js";
 import type { SavedPoolInput, SavedPoolRecord } from "./savedPools.js";
 import { randomUUID } from "node:crypto";
@@ -40,6 +41,30 @@ export type ImportRowResult = {
   /** Cryptographic provenance proof attached when signing is configured. */
   provenance_proof?: CryptographicProvenanceProof;
 };
+
+/**
+ * Outcome of a cancellation request (#1274). Cancellation is cooperative:
+ * the run stops before its next row write; a write already in flight
+ * finishes, and every row that was applied is listed in the report's
+ * `rollback` section so the partial import can be undone.
+ */
+export type CancelOutcome =
+  /** The run was live and has been signalled; it stops before its next write. */
+  | "cancelling"
+  /** A previous request already cancelled this run (idempotent retry). */
+  | "already_cancelled"
+  /** The run finished before the request arrived; nothing was cancelled. */
+  | "completed"
+  /** No run with this id is known (never started, or evicted from history). */
+  | "not_found";
+
+export type CancelResult = { import_batch_id: string; outcome: CancelOutcome; cancelled: boolean };
+
+/** How many finished runs are remembered so retried cancels stay idempotent. */
+export const IMPORT_RUN_HISTORY_LIMIT = 500;
+
+type ActiveRun = { controller: AbortController; wallet: string | null };
+type FinishedRun = { wallet: string | null; cancelled: boolean };
 
 export type ImportReport = {
   import_batch_id: string;
@@ -130,7 +155,8 @@ function projectRecord(r: SavedPoolRecord) {
  *   on-chain events and imported rows could forge history.
  */
 export class DataImportService {
-  private readonly activeControllers = new Map<string, AbortController>();
+  private readonly activeRuns = new Map<string, ActiveRun>();
+  private readonly finishedRuns = new Map<string, FinishedRun>();
 
   constructor(
     private readonly target: ImportTarget,
@@ -165,18 +191,66 @@ export class DataImportService {
     );
   }
 
-  registerActiveController(batchId: string, controller: AbortController): void {
-    this.activeControllers.set(batchId, controller);
+  /**
+   * Registers an externally-owned controller. Kept for backwards
+   * compatibility (#987); `run()` now registers its own controller.
+   */
+  registerActiveController(batchId: string, controller: AbortController, wallet: string | null = null): void {
+    this.activeRuns.set(batchId, { controller, wallet });
   }
 
+  /** Legacy boolean contract (#987): true only when a live run was signalled. */
   cancelActiveRun(batchId: string): boolean {
-    const controller = this.activeControllers.get(batchId);
-    if (controller) {
-      controller.abort();
-      this.activeControllers.delete(batchId);
-      return true;
+    return this.requestCancel(batchId, { privileged: true }).outcome === "cancelling";
+  }
+
+  /** True while a run with this id is executing. */
+  isRunActive(batchId: string): boolean {
+    return this.activeRuns.has(batchId);
+  }
+
+  /**
+   * Safe, owner-checked, idempotent cancellation (#1274).
+   *
+   * - Only the wallet that started the run may cancel it unless `privileged`
+   *   (maintainer/admin). A mismatch throws 403 for live *and* finished runs,
+   *   so the endpoint cannot be used to probe other wallets' batch ids.
+   * - Retrying a cancel returns `already_cancelled` rather than an error.
+   * - Cancelling a finished run is a no-op reported as `completed`: nothing
+   *   is rolled back implicitly; use the run report's `rollback` section.
+   */
+  requestCancel(batchId: string, actor: { wallet?: string; privileged?: boolean }): CancelResult {
+    const authorize = (owner: string | null) => {
+      if (actor.privileged || owner === null) return;
+      if (owner !== actor.wallet) throw AppError.forbidden("not authorized to cancel this import batch");
+    };
+    const active = this.activeRuns.get(batchId);
+    if (active) {
+      authorize(active.wallet);
+      if (active.controller.signal.aborted) {
+        return { import_batch_id: batchId, outcome: "already_cancelled", cancelled: true };
+      }
+      active.controller.abort();
+      return { import_batch_id: batchId, outcome: "cancelling", cancelled: true };
     }
-    return false;
+    const finished = this.finishedRuns.get(batchId);
+    if (finished) {
+      authorize(finished.wallet);
+      return finished.cancelled
+        ? { import_batch_id: batchId, outcome: "already_cancelled", cancelled: true }
+        : { import_batch_id: batchId, outcome: "completed", cancelled: false };
+    }
+    return { import_batch_id: batchId, outcome: "not_found", cancelled: false };
+  }
+
+  private rememberFinished(batchId: string, run: FinishedRun): void {
+    this.finishedRuns.delete(batchId);
+    this.finishedRuns.set(batchId, run);
+    while (this.finishedRuns.size > IMPORT_RUN_HISTORY_LIMIT) {
+      const oldest = this.finishedRuns.keys().next().value;
+      if (oldest === undefined) break;
+      this.finishedRuns.delete(oldest);
+    }
   }
 
   async run(input: {
@@ -186,11 +260,46 @@ export class DataImportService {
     signal?: AbortSignal;
     importBatchId?: string;
   }): Promise<ImportReport> {
-    const { wallet, records, dryRun, signal } = input;
+    const { wallet, records, dryRun } = input;
     const importBatchId = input.importBatchId ?? randomUUID();
     if (records.length > IMPORT_MAX_ROWS) {
       throw AppError.validation(`too many records (max ${IMPORT_MAX_ROWS})`);
     }
+    // #1274: a batch id identifies one run. Reusing a live id would let two
+    // runs share a cancellation handle, and reusing a finished one would make
+    // cancel replies ambiguous, so both are rejected.
+    if (this.activeRuns.has(importBatchId) || this.finishedRuns.has(importBatchId)) {
+      throw AppError.conflict(ERROR_CODES.CONFLICT, "import_batch_id is already in use; start a new batch");
+    }
+
+    // #1274: every run owns a controller registered under its batch id so the
+    // cancel endpoint can reach it; an external signal is linked into it.
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (input.signal?.aborted) controller.abort();
+    else input.signal?.addEventListener("abort", onExternalAbort, { once: true });
+    this.activeRuns.set(importBatchId, { controller, wallet });
+    let report: ImportReport | undefined;
+    try {
+      report = await this.execute({ wallet, records, dryRun, signal: controller.signal, importBatchId });
+      return report;
+    } finally {
+      // Always deregister, including when the run throws, so a failed run can
+      // never leave a stale handle behind (memory leak / bogus "cancelling").
+      input.signal?.removeEventListener("abort", onExternalAbort);
+      this.activeRuns.delete(importBatchId);
+      this.rememberFinished(importBatchId, { wallet, cancelled: report?.cancelled ?? controller.signal.aborted });
+    }
+  }
+
+  private async execute(input: {
+    wallet: string;
+    records: unknown[];
+    dryRun: boolean;
+    signal: AbortSignal;
+    importBatchId: string;
+  }): Promise<ImportReport> {
+    const { wallet, records, dryRun, signal, importBatchId } = input;
 
     const rows: ImportRowResult[] = new Array(records.length);
     const valid: { index: number; parsed: Parsed }[] = [];

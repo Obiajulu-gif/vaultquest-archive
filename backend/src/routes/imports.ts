@@ -21,6 +21,11 @@ const importBody = z.object({
   filename: z.string().optional(),
   /** Defaults to a dry run: committing requires an explicit `dry_run: false`. */
   dry_run: z.boolean().default(true),
+  /**
+   * #1274: optional client-chosen batch id, so a client can cancel a long
+   * run before its response arrives. Server-generated when omitted.
+   */
+  import_batch_id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
   records: z.array(z.unknown()).max(IMPORT_MAX_ROWS),
 });
 
@@ -57,6 +62,7 @@ export const importsRoutes =
         wallet,
         records: body.records,
         dryRun: body.dry_run,
+        importBatchId: body.import_batch_id,
       });
       const duplicates = detectDuplicates(body.records);
       if (duplicates.length > 0) {
@@ -76,17 +82,25 @@ export const importsRoutes =
       return ok(result);
     });
 
-    // Safe cancellation endpoint for long-running imports (#987)
+    // Safe cancellation endpoint for long-running imports (#987, #1274).
+    // Owner-checked (403 for another wallet's batch unless maintainer/admin)
+    // and idempotent: retrying after a timeout returns `already_cancelled`.
     app.post("/imports/saved-pools/cancel", { preHandler: [guard] }, async (req) => {
       const body = cancelImportBody.parse(req.body);
       const wallet = req.principal?.walletAddress;
       if (!wallet)
         throw AppError.forbidden("a wallet session is required to cancel an import");
-      const cancelled = svc.cancelActiveRun(body.import_batch_id);
+      const role = (req.principal as { role?: string } | undefined)?.role;
+      const result = svc.requestCancel(body.import_batch_id, {
+        wallet,
+        privileged: role === "maintainer" || role === "admin",
+      });
       return ok({
         import_batch_id: body.import_batch_id,
-        cancelled,
-        status: cancelled ? "cancelled" : "not_found_or_completed"
+        // Legacy fields (#987) keep their meaning for existing clients.
+        cancelled: result.cancelled,
+        status: result.cancelled ? "cancelled" : "not_found_or_completed",
+        outcome: result.outcome,
       });
     });
 

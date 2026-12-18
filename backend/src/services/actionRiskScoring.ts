@@ -106,3 +106,50 @@ function summarize(factors: ActionRiskAssessment["factors"]): ActionRiskAssessme
     factors,
   };
 }
+
+export interface ActionAnomalyReport {
+  suspicious: boolean;
+  reasons: string[];
+  assessment: ActionRiskAssessment;
+}
+
+const HIGH_IMPACT_TYPES = new Set<ActionRecord["actionType"]>([
+  "withdraw",
+  "select_winner",
+  "compensating",
+]);
+
+export function detectSuspiciousHighImpactAction(
+  action: RiskSignals,
+  recentActions: RiskSignals[] = [],
+  burstThreshold: number = 3,
+): ActionAnomalyReport {
+  const assessment = assessActionRisk(action);
+  const reasons: string[] = [];
+
+  if (assessment.requiresReview) {
+    reasons.push(`high_risk_score:${assessment.level}`);
+  }
+
+  if (HIGH_IMPACT_TYPES.has(action.actionType)) {
+    const recentHighImpactCount = recentActions.filter((a) =>
+      HIGH_IMPACT_TYPES.has(a.actionType)
+    ).length;
+    if (recentHighImpactCount >= burstThreshold) {
+      reasons.push("high_impact_burst");
+    }
+  }
+
+  const recentAuthFailures = recentActions.filter(
+    (a) => a.errorCode && AUTHORIZATION_ERROR_CODES.has(a.errorCode.toUpperCase())
+  ).length;
+  if (recentAuthFailures >= 2) {
+    reasons.push("repeated_authorization_failures");
+  }
+
+  return {
+    suspicious: reasons.length > 0,
+    reasons,
+    assessment,
+  };
+}

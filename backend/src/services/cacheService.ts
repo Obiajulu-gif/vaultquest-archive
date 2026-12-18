@@ -212,6 +212,18 @@ export class CacheService {
     }
   }
 
+  /**
+   * Invalidates cached RBAC, permission, and session entries for a subject
+   * immediately after a role or permission change.
+   */
+  async invalidatePermissionCache(subjectId: string): Promise<string[]> {
+    const trimmed = subjectId.trim();
+    if (!trimmed) return [];
+    const keys = [`rbac:${trimmed}`, `permissions:${trimmed}`, `session:${trimmed}`];
+    await Promise.all(keys.map((key) => this.invalidate(key)));
+    return keys;
+  }
+
   // --- indexer checkpoint (Redis write-behind, PostgreSQL source of truth) --
 
   async getCheckpoint(): Promise<Partial<IndexerCheckpoint> | null> {

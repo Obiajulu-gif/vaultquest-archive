@@ -112,6 +112,18 @@ function omit(row: Record<string, unknown>, fields: readonly string[]): Record<s
   return fields.length ? Object.fromEntries(Object.entries(row).filter(([key]) => !fields.includes(key))) : row;
 }
 
+export function authorizeExportFields(
+  section: ExportSection,
+  row: Record<string, unknown>,
+  isOwner: boolean,
+): { row: Record<string, unknown>; redactedFields: string[] } {
+  const restricted = isOwner ? [] : OWNER_ONLY_FIELDS[section];
+  return {
+    row: omit(row, restricted),
+    redactedFields: restricted.map((field) => `${section}.${field}`),
+  };
+}
+
 async function collect<T, U>(
   fetchPage: (cursor: string | null, limit: number) => Promise<Page<T>>,
   project: (row: T) => U,

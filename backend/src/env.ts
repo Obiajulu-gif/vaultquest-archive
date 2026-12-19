@@ -3,6 +3,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 import cron from "node-cron";
 import { resolveOperationPolicies } from "./services/operationLimits.js";
 import { parseSandboxConfig, SANDBOX_SCENARIOS } from "./sandbox/config.js";
+import { keyRingFromConfig } from "./services/keyRotation.js";
 
 const placeholderPattern = /PLACEHOLDER|YOUR_|CHANGE-ME|EXAMPLE|<.+?>/i;
 
@@ -63,6 +64,12 @@ const schema = z.object({
    * Leave unset in local development to skip enforcement.
    */
   API_KEY: secret(32).optional(),
+  /**
+   * #1277 — previous API key, accepted alongside API_KEY until
+   * API_KEY_PREVIOUS_EXPIRES_AT (ISO-8601, required, at most 90 days out).
+   */
+  API_KEY_PREVIOUS: secret(32).optional(),
+  API_KEY_PREVIOUS_EXPIRES_AT: z.string().datetime({ offset: true }).optional(),
   /**
    * Comma-separated wallet addresses that may access admin-only backend routes.
    * These are validated against server-side wallet sessions; the public
@@ -191,6 +198,13 @@ const schema = z.object({
   if (mode !== "local") {
     for (const key of ["API_KEY", "RECEIPT_SIGNING_SECRET", "NETWORK_PASSPHRASE"] as const) if (!env[key]) fail(key, "required in staging and production");
     if (env.INTERNAL_SERVICE_SECRET.length < 32) fail("INTERNAL_SERVICE_SECRET", "shared environments require at least 32 characters");
+  }
+  if (env.API_KEY_PREVIOUS || env.API_KEY_PREVIOUS_EXPIRES_AT) {
+    try {
+      keyRingFromConfig({ name: "API_KEY", current: env.API_KEY, previous: env.API_KEY_PREVIOUS, previousExpiresAt: env.API_KEY_PREVIOUS_EXPIRES_AT });
+    } catch (error) {
+      fail("API_KEY_PREVIOUS", error instanceof Error ? error.message : String(error));
+    }
   }
   if (!!env.SENDGRID_API_KEY !== !!env.EMAIL_FROM) fail("EMAIL_FROM", "set SENDGRID_API_KEY and EMAIL_FROM together");
   if (!!env.SOROBAN_RPC_URL !== !!env.INDEXER_CONTRACT_IDS) fail("INDEXER_CONTRACT_IDS", "set SOROBAN_RPC_URL and INDEXER_CONTRACT_IDS together");

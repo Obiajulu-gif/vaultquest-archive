@@ -107,3 +107,37 @@ For each row, after aligning cells to header columns:
 - `backend/src/schemas/imports.ts` — `importPreviewBody`, `importBatchParams`.
 - `backend/tests/imports.spec.ts` — integration tests.
 - `docs/IMPORT_PIPELINE.md` — this document.
+
+## Cancelling a saved-pool import (#1274)
+
+`POST /imports/saved-pools` accepts an optional `import_batch_id`
+(`[A-Za-z0-9_-]{8,64}`). With it, a client can cancel a long run before the
+response arrives. `POST /imports/saved-pools/cancel { import_batch_id }`:
+
+| Situation | HTTP | `outcome` | `cancelled` / `status` (legacy) |
+| --- | --- | --- | --- |
+| live run, owner or maintainer/admin | 200 | `cancelling` | `true` / `cancelled` |
+| repeat cancel (retry after timeout) | 200 | `already_cancelled` | `true` / `cancelled` |
+| run already finished | 200 | `completed` | `false` / `not_found_or_completed` |
+| unknown or evicted id | 200 | `not_found` | `false` / `not_found_or_completed` |
+| another wallet's batch (live or finished) | 403 | n/a | n/a |
+| no wallet session | 401 | n/a | n/a |
+
+Semantics and edge cases:
+
+- **Cooperative:** the run stops before its next row write. A write already in
+  flight completes. Rows not yet written are reported as `skip` / `cancelled`.
+- **Recovery:** rows written before the cancel stay applied and are listed in the
+  report's `rollback` section (`delete_pool_ids`, `restore_records`). Nothing is
+  rolled back implicitly. Re-running the same records is idempotent (unchanged
+  rows are skipped).
+- **Failure:** a run that throws is always deregistered (`finally`), so it can't
+  leave a stale cancel handle behind. A later cancel reports `completed`.
+- **Batch ids are single-use:** reusing an id that is live or in recent history
+  returns 409. History keeps the last 500 runs, which is enough for clients that
+  retry a cancel; older ids report `not_found`.
+- **Process restart:** run state is in-memory. A run interrupted by a restart
+  simply stops; its partial effects are visible through the normal saved-pools
+  reads and are re-importable idempotently.
+- **Compatibility:** the response keeps `cancelled` and `status`; `outcome` is
+  additive. `cancelActiveRun(id): boolean` and `registerActiveController` are kept.

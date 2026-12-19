@@ -186,4 +186,22 @@ describe('CacheService.invalidate', () => {
       expect.stringContaining('Redis invalidate failed')
     );
   });
+
+  it('invalidates rbac, permissions, and session keys after permission changes', async () => {
+    const redis = makeMockRedis();
+    const svc = buildService(redis);
+
+    await svc.getOrSet('rbac:user-1', 60, async () => ['admin']);
+    await svc.getOrSet('permissions:user-1', 60, async () => ['export']);
+    await svc.getOrSet('session:user-1', 60, async () => ({ active: true }));
+
+    const invalidated = await svc.invalidatePermissionCache('user-1');
+    expect(invalidated).toEqual(['rbac:user-1', 'permissions:user-1', 'session:user-1']);
+    expect(redis._store.has('rbac:user-1')).toBe(false);
+    expect(redis._store.has('permissions:user-1')).toBe(false);
+    expect(redis._store.has('session:user-1')).toBe(false);
+
+    // Retrying invalidation is idempotent
+    await expect(svc.invalidatePermissionCache('user-1')).resolves.toEqual(invalidated);
+  });
 });

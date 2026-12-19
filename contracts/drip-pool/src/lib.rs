@@ -87,6 +87,9 @@ pub mod fuzz_tests;
 
 // ── Lockup duration (ledgers, ~7 days at 5 s/ledger) ──────────────────────
 const LOCKUP_LEDGERS: u32 = 120_960;
+// ── Maximum cumulative deposit per user (#260) ────────────────────────────
+// Caps how much a single address can deposit across all deposits.
+const MAX_DEPOSIT: i128 = 1_000_000_000_000; // 100,000 units at 7 decimals
 
 // ── TTL thresholds (ledgers) ───────────────────────────────────────────────
 const INSTANCE_TTL_THRESHOLD: u32 = 500;
@@ -132,6 +135,9 @@ const PROPOSAL_EXPIRY_LEDGERS: u32 = 17_280 * 30;
 // #533). Applies to fund release, emergency transitions, signer removal,
 // threshold changes, and strategy rotation — see `is_high_risk`.
 pub(crate) const HIGH_RISK_DELAY_LEDGERS: u32 = 17_280;
+
+// ── Multi-sig threshold: 2-of-N ───────────────────────────────────────────
+const SIG_THRESHOLD: u32 = 2;
 
 // ── Default multi-sig threshold ────────────────────────────────────────────
 const DEFAULT_THRESHOLD: u32 = 2;
@@ -198,16 +204,16 @@ pub enum DataKey {
 #[repr(u32)]
 pub enum Error {
     AlreadyInitialized = 1,
-    NotInitialized = 2,
-    AlreadyJoined = 3,
-    NotJoined = 4,
-    InvalidAmount = 5,
-    Locked = 6,          // reentrancy
-    LockupActive = 7,    // withdrawal before lockup ends
-    Unauthorized = 8,    // not an approved signer
-    ThresholdNotMet = 9, // not enough signatures
-    AlreadySigned = 10,  // signer already approved this proposal
-    ProposalNotFound = 11,
+    NotInitialized     = 2,
+    AlreadyJoined      = 3,
+    NotJoined          = 4,
+    InvalidAmount      = 5,
+    Locked             = 6,   // reentrancy
+    LockupActive       = 7,   // withdrawal before lockup ends
+    Unauthorized       = 8,   // not an approved signer
+    ThresholdNotMet    = 9,   // not enough signatures
+    AlreadySigned      = 10,  // signer already approved this proposal
+    ProposalNotFound   = 11,
     ProposalExpired = 12,         // proposal ledger deadline passed
     InvalidAction = 13,           // payload fails reserve or signer-count checks
     TokenNotConfigured = 14,      // no accepted asset configured (#376)
@@ -1412,6 +1418,11 @@ impl DripPool {
             claimed_reward: 0,
             withdrawn_principal: 0,
         });
+
+        // #260: Enforce the per-user maximum deposit cap.
+        if p.deposited + amount > MAX_DEPOSIT {
+            return Err(Error::DepositLimitExceeded);
+        }
 
         p.deposited += amount;
         Self::save_participant(&env, &who, &p);

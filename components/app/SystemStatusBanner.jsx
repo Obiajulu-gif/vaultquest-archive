@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle,
@@ -36,11 +36,32 @@ const STATUS_SEVERITY = {
   outage: { color: "red", icon: XCircle, label: "Outage" },
 };
 
+/**
+ * Text for the polite status region after a manual refresh (#1181).
+ * Background polling does not announce, so screen readers are not
+ * interrupted every minute.
+ */
+export function describeStatusResult(results) {
+  const down = results.filter((s) => s.status === "outage").length;
+  const degraded = results.filter((s) => s.status === "degraded").length;
+  const unauthorized = results.filter((s) => s.unauthorized).length;
+  if (down === 0 && degraded === 0) return "Status refreshed. All services operational.";
+  const parts = [];
+  if (down) parts.push(`${down} service${down > 1 ? "s" : ""} down`);
+  if (degraded) parts.push(`${degraded} degraded`);
+  let text = `Status refreshed. ${parts.join(", ")}.`;
+  if (unauthorized) text += " Some services could not be checked: not authorized.";
+  return text;
+}
+
 export default function SystemStatusBanner() {
   const [services, setServices] = useState([]);
   const [expanded, setExpanded] = useState(false);
   const [lastCheck, setLastCheck] = useState(null);
   const [checking, setChecking] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  const checkingRef = useRef(false);
+  const toggleRef = useRef(null);
 
   const checkServiceHealth = async (endpoint) => {
     try {
@@ -54,6 +75,19 @@ export default function SystemStatusBanner() {
       });
 
       clearTimeout(timeoutId);
+      // Cross-origin no-cors responses are opaque and carry no status; only
+      // same-origin responses (e.g. /api/health) can be checked further.
+      if (response && response.type !== "opaque" && response.ok === false) {
+        if (response.status === 401 || response.status === 403) {
+          return {
+            ...endpoint,
+            status: "degraded",
+            unauthorized: true,
+            error: "Not authorized to check this service",
+          };
+        }
+        return { ...endpoint, status: "outage", error: `HTTP ${response.status}` };
+      }
       return { ...endpoint, status: "operational", latency: Date.now() };
     } catch (error) {
       if (error.name === "AbortError") {
@@ -63,13 +97,35 @@ export default function SystemStatusBanner() {
     }
   };
 
-  const checkAllServices = useCallback(async () => {
+  const checkAllServices = useCallback(async ({ announce = false } = {}) => {
+    // Ignore re-entry (double Enter, key repeat) while a check is running.
+    if (checkingRef.current) return;
+    checkingRef.current = true;
     setChecking(true);
-    const results = await Promise.all(ENDPOINTS.map(checkServiceHealth));
-    setServices(results);
-    setLastCheck(new Date());
-    setChecking(false);
+    if (announce) setAnnouncement("Checking service status…");
+    try {
+      const results = await Promise.all(ENDPOINTS.map(checkServiceHealth));
+      setServices(results);
+      setLastCheck(new Date());
+      if (announce) setAnnouncement(describeStatusResult(results));
+    } catch {
+      if (announce) setAnnouncement("Status check failed. Try again.");
+    } finally {
+      checkingRef.current = false;
+      setChecking(false);
+    }
   }, []);
+
+  const collapseOnEscape = useCallback(
+    (e) => {
+      if (e.key === "Escape" && expanded) {
+        e.preventDefault();
+        setExpanded(false);
+        toggleRef.current?.focus();
+      }
+    },
+    [expanded],
+  );
 
   useEffect(() => {
     checkAllServices();
@@ -81,7 +137,15 @@ export default function SystemStatusBanner() {
   const criticalIssues = services.filter((s) => s.status === "outage").length;
   const degradedIssues = services.filter((s) => s.status === "degraded").length;
 
-  if (!hasIssues) return null;
+  const liveRegion = (
+    <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="status-live-region">
+      {announcement}
+    </div>
+  );
+
+  // Keep the status region mounted after a manual refresh clears all issues,
+  // so "All services operational" is still announced.
+  if (!hasIssues) return announcement ? liveRegion : null;
 
   const severity = criticalIssues > 0 ? "outage" : "degraded";
   const severityConfig = STATUS_SEVERITY[severity];
@@ -90,8 +154,11 @@ export default function SystemStatusBanner() {
     <div
       role="alert"
       aria-live="assertive"
+      aria-busy={checking ? "true" : "false"}
+      onKeyDown={collapseOnEscape}
       className={`vq-glass mb-6 border-${severityConfig.color}-500/40 bg-${severityConfig.color}-500/10`}
     >
+      {liveRegion}
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3">
           <span
@@ -120,10 +187,12 @@ export default function SystemStatusBanner() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={checkAllServices}
-            disabled={checking}
-            className="vq-btn-ghost h-9 px-3 disabled:opacity-60"
-            aria-label="Refresh status"
+            onClick={() => checkAllServices({ announce: true })}
+            // aria-disabled (not disabled) keeps keyboard focus on the button
+            // while the check runs; re-entry is blocked in checkAllServices.
+            aria-disabled={checking ? "true" : "false"}
+            className="vq-btn-ghost h-9 px-3 aria-disabled:opacity-60"
+            aria-label={checking ? "Refreshing status" : "Refresh status"}
           >
             <RefreshCw
               className={`h-4 w-4 ${checking ? "animate-spin" : ""}`}
@@ -132,9 +201,11 @@ export default function SystemStatusBanner() {
           </button>
           <button
             type="button"
+            ref={toggleRef}
             onClick={() => setExpanded(!expanded)}
             className="vq-btn-ghost h-9 px-3"
             aria-expanded={expanded}
+            aria-controls="system-status-details"
             aria-label={expanded ? "Collapse details" : "Expand details"}
           >
             {expanded ? (
@@ -150,6 +221,7 @@ export default function SystemStatusBanner() {
       <AnimatePresence>
         {expanded && (
           <motion.div
+            id="system-status-details"
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}

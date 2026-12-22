@@ -8,6 +8,7 @@ const cacheKind = z.enum([
   "pending_event",
   "asset_metadata",
   "protocol_config",
+  "vault_position",
   "generic",
   "checkpoint",
 ]);

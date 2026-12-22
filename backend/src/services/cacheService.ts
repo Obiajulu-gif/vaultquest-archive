@@ -14,7 +14,7 @@ import type { Logger } from "pino";
 
 export interface StaleCacheEntry {
   key: string;
-  kind: "pending_event" | "asset_metadata" | "protocol_config" | "generic" | "checkpoint";
+  kind: "pending_event" | "asset_metadata" | "protocol_config" | "vault_position" | "generic" | "checkpoint";
   reason: "missing" | "stale" | "drift";
   cachedAt?: Date;
   sourceUpdatedAt?: Date;
@@ -760,10 +760,11 @@ export class CacheService {
   private async inspectGenericCacheEntry(key: string): Promise<StaleCacheEntry | null> {
     if (!this.redis) return null;
     const raw = await this.redis.get(key);
+    const kind: StaleCacheEntry["kind"] = key.startsWith("vault:position:") ? "vault_position" : "generic";
     if (raw === null) {
       return {
         key,
-        kind: "generic",
+        kind,
         reason: "missing",
         recommendation: "invalidate_and_refetch",
       };
@@ -783,7 +784,7 @@ export class CacheService {
       if (typeof value !== "object" || value === null || Array.isArray(value)) {
         return {
           key,
-          kind: "generic",
+          kind,
           reason: "drift",
           recommendation: "review_before_repair",
           detail: "cache payload is not a JSON object",
@@ -793,7 +794,7 @@ export class CacheService {
     } catch {
       return {
         key,
-        kind: "generic",
+        kind,
         reason: "drift",
         recommendation: "review_before_repair",
         detail: "cache payload is not valid JSON",
@@ -804,7 +805,7 @@ export class CacheService {
     if (cachedVersion !== undefined && sourceVersion <= cachedVersion) return null;
     return {
       key,
-      kind: "generic",
+      kind,
       reason: "drift",
       cachedAt: typeof parsed.cachedAt === "string" ? new Date(parsed.cachedAt) : undefined,
       sourceVersion,
@@ -981,7 +982,7 @@ export class CacheService {
     if (entry.recommendation === "review_before_repair") {
       throw new Error(entry.detail ?? "Entry requires manual review before repair");
     }
-    if (entry.kind === "generic" && !this.redisOnline) {
+    if ((entry.kind === "generic" || entry.kind === "vault_position") && !this.redisOnline) {
       throw new Error("Redis is unavailable; shared cache entry was not changed");
     }
     switch (entry.kind) {
@@ -1004,6 +1005,7 @@ export class CacheService {
         this.configMap.delete(key);
         return;
       }
+      case "vault_position":
       case "generic": {
         if (!this.redis || !this.isOnline) {
           throw new Error("Redis is unavailable; shared cache entry was not changed");

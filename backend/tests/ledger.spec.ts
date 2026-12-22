@@ -163,6 +163,15 @@ describe("LedgerService.cancelAction", () => {
     await expect(svc.cancelAction(created.id, "WALLET_REJECTED"))
       .rejects.toMatchObject({ code: "ILLEGAL_TRANSITION" });
   });
+
+  it("only lets the withdrawal owner cancel a queued withdrawal", async () => {
+    const wallet = "GWITHDRAWER";
+    const created = await svc.createAction(makeIntentInput({ walletAddress: wallet, actionType: "withdraw" }));
+    await expect(svc.cancelAction(created.id, "USER_CANCELLED", undefined, "GOTHER"))
+      .rejects.toMatchObject({ code: "FORBIDDEN" });
+    const cancelled = await svc.cancelAction(created.id, "USER_CANCELLED", undefined, wallet);
+    expect(cancelled.status).toBe("failed");
+  });
 });
 
 describe("LedgerService.getAction + listActions", () => {

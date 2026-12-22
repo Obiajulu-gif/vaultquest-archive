@@ -156,7 +156,7 @@ export const actionsRoutes = (
 
     app.post<{ Params: { id: string } }>("/actions/:id/cancel", async (req) => {
       const body = cancelBody.parse(req.body);
-      const result = await svc.cancelAction(req.params.id, body.error_code, body.error_detail);
+      const result = await svc.cancelAction(req.params.id, body.error_code, body.error_detail, body.wallet_address);
       await notify(result, req.log);
       return ok(serialize(result));
     });

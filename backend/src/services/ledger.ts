@@ -504,15 +504,19 @@ export class LedgerService {
     }
   }
 
-  cancelAction(id: string, errorCode: string, errorDetail?: string): Promise<ActionRecord> {
+  cancelAction(id: string, errorCode: string, errorDetail?: string, requesterWallet?: string): Promise<ActionRecord> {
     return withTelemetry({ operation: "action.cancel", actorType: "user" }, () =>
-      this.cancelActionImpl(id, errorCode, errorDetail)
+      this.cancelActionImpl(id, errorCode, errorDetail, requesterWallet)
     );
   }
 
-  private async cancelActionImpl(id: string, errorCode: string, errorDetail?: string): Promise<ActionRecord> {
+  private async cancelActionImpl(id: string, errorCode: string, errorDetail?: string, requesterWallet?: string): Promise<ActionRecord> {
     const row = await this.prisma.actionLedger.findUnique({ where: { id } });
     if (!row) throw AppError.notFound(`action ${id} not found`);
+
+    if (row.actionType === "withdraw" && requesterWallet !== row.walletAddress) {
+      throw AppError.forbidden("only the withdrawal owner can cancel a queued withdrawal");
+    }
 
     if (!canTransition(row.status, "failed")) {
       throw AppError.conflict(

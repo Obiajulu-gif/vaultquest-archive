@@ -184,6 +184,13 @@ export const VAULT_STATES = [
 ] as const;
 export type VaultState = (typeof VAULT_STATES)[number];
 
+export const ESCROW_SETTLEMENT_TYPES = [
+  "release",
+  "distribute",
+  "refund",
+] as const;
+export type EscrowSettlementType = (typeof ESCROW_SETTLEMENT_TYPES)[number];
+
 /** How a resolved vault disburses its balance on-chain. */
 export const SETTLEMENT_TYPES = ["release", "distribute", "refund"] as const;
 export type SettlementType = (typeof SETTLEMENT_TYPES)[number];

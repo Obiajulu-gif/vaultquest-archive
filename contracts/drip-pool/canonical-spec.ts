@@ -66,6 +66,26 @@ export const CONTRACT_ERRORS = {
 
 export type ContractErrorCode = keyof typeof CONTRACT_ERRORS;
 
+// ── Escrow State Conformance ───────────────────────────────────────────────
+
+export const ESCROW_STATES = [
+  "Unresolved",
+  "Resolving",
+  "Resolved",
+  "Refunded",
+  "PendingVerification",
+] as const;
+
+export type EscrowState = (typeof ESCROW_STATES)[number];
+
+export const ESCROW_SETTLEMENT_TYPES = [
+  "release",
+  "distribute",
+  "refund",
+] as const;
+
+export type EscrowSettlementType = (typeof ESCROW_SETTLEMENT_TYPES)[number];
+
 // ── Event Topics ────────────────────────────────────────────────────────────
 
 export const EVENT_TOPICS = {
@@ -376,8 +396,22 @@ export function validateContractMethod(method: string): string | null {
  * Returns null if valid, or an error message.
  */
 export function validateContractErrorCode(code: number): string | null {
-  if (code < 1 || code > 78) {
-    return `Invalid contract error code ${code}; expected 1-78`;
+  if (code < 1 || code > 255) {
+    return `Invalid contract error code ${code}; expected 1-255`;
+  }
+  return null;
+}
+
+export function validateEscrowState(state: string): string | null {
+  if (!(ESCROW_STATES as readonly string[]).includes(state)) {
+    return `Unknown escrow state: ${state}`;
+  }
+  return null;
+}
+
+export function validateEscrowSettlementType(settlementType: string): string | null {
+  if (!(ESCROW_SETTLEMENT_TYPES as readonly string[]).includes(settlementType)) {
+    return `Unknown escrow settlement type: ${settlementType}`;
   }
   return null;
 }

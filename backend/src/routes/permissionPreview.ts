@@ -9,6 +9,7 @@ const policySchema = z.object({
   roles: z.record(z.string().min(1).max(120), z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length)),
   actors: z.record(z.string().min(1).max(120), z.array(z.string().min(1).max(120))).optional(),
 });
+
 const inputSchema = z.object({
   baseVersion: z.number().int().positive(),
   proposedPolicy: policySchema,
@@ -18,7 +19,8 @@ const inputSchema = z.object({
 /** Preview or report on configured RBAC changes; preparation returns a candidate, never silently activates it. */
 export const permissionPreviewRoutes = (
   guard: preHandlerHookHandler,
-  currentPolicy: () => RolePolicy = () => ({ version: 1,
+  currentPolicy: () => RolePolicy = () => ({
+    version: 1,
     roles: Object.fromEntries(Object.entries(ROLE_PERMISSIONS).map(([role, permissions]) => [role, [...permissions]])),
   }),
 ): FastifyPluginAsync => async (app) => {

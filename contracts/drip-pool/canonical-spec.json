@@ -3,6 +3,10 @@
   "version": "1.1.0",
   "contract": "drip-pool",
   "description": "Canonical contract specification for cross-stack conformance testing. Exported from Rust contract types in contracts/drip-pool/src/lib.rs.",
+  "escrow": {
+    "states": ["Unresolved", "Resolving", "Resolved", "Refunded", "PendingVerification"],
+    "settlementTypes": ["release", "distribute", "refund"]
+  },
   "errors": {
     "AlreadyInitialized": 1,
     "NotInitialized": 2,

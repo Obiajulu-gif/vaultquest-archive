@@ -299,16 +299,58 @@ fn two_of_two_sigs_executes_release() {
     client.deposit(&admin, &500);
 
     let signer2 = Address::generate(&env);
-    let add_pid = client.propose(&admin, &ProposalAction::AddAdmin(signer2.clone()));
+    client.seed_admin(&admin, &signer2);
+    let recipient = Address::generate(&env);
+    let rel_pid =
+        client.propose(&admin, &ProposalAction::ReleaseEscrow(recipient.clone(), 200));
+
+    assert!(!client.approve(&signer2, &rel_pid));
+    skip_high_risk_delay(&env);
+    client.execute_proposal(&signer2, &rel_pid);
+
+    assert_eq!(client.pool().total_deposited, 300);
     assert_eq!(
-        client.try_approve(&admin, &add_pid),
-        Err(Ok(Error::AlreadySigned))
+        client.try_execute_proposal(&signer2, &rel_pid),
+        Err(Ok(Error::ProposalNotFound))
+    );
+}
+
+#[test]
+fn escrow_release_rejects_invalid_and_insufficient_reserve_paths() {
+    let (env, client, admin) = setup();
+    client.deposit(&admin, &500);
+    let recipient = Address::generate(&env);
+
+    assert_eq!(
+        client.try_propose(&admin, &ProposalAction::ReleaseEscrow(recipient.clone(), 0)),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_propose(&admin, &ProposalAction::ReleaseEscrow(recipient.clone(), 501)),
+        Err(Ok(Error::InvalidAction))
+    );
+}
+
+#[test]
+fn escrow_release_rejects_unauthorized_and_duplicate_approval_paths() {
+    let (env, client, admin) = setup();
+    client.deposit(&admin, &500);
+    client.seed_admin(&admin, &Address::generate(&env));
+    let recipient = Address::generate(&env);
+    let rando = Address::generate(&env);
+
+    assert_eq!(
+        client.try_propose(&rando, &ProposalAction::ReleaseEscrow(recipient.clone(), 100)),
+        Err(Ok(Error::Unauthorized))
     );
 
-    let recipient = Address::generate(&env);
-    let rel_pid = client.propose(&admin, &ProposalAction::ReleaseEscrow(recipient, 200));
+    let rel_pid =
+        client.propose(&admin, &ProposalAction::ReleaseEscrow(recipient.clone(), 100));
+    assert_eq!(
+        client.try_approve(&admin, &rel_pid),
+        Err(Ok(Error::AlreadySigned))
+    );
     assert_eq!(client.pool().total_deposited, 500);
-    let _ = rel_pid;
 }
 
 #[test]

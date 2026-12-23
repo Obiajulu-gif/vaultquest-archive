@@ -9,6 +9,16 @@
  * @module
  */
 
+// ── Deposit Invariants ──────────────────────────────────────────────────────
+//
+// A single address may not hold more than MAX_DEPOSIT in cumulative deposits.
+// The contract checks the user's existing balance before accepting a deposit
+// and reverts with `MaxDepositExceeded` (error code 78) if the limit would be
+// exceeded. Backend and wallet types must enforce the same cap.
+
+/** Maximum cumulative deposit per user (i128 as string). */
+export const MAX_DEPOSIT = "1000000000000";
+
 // ── Contract Error Codes (Rust Error enum) ──────────────────────────────────
 
 export const CONTRACT_ERRORS = {
@@ -55,6 +65,26 @@ export const CONTRACT_ERRORS = {
 } as const;
 
 export type ContractErrorCode = keyof typeof CONTRACT_ERRORS;
+
+// ── Escrow State Conformance ───────────────────────────────────────────────
+
+export const ESCROW_STATES = [
+  "Unresolved",
+  "Resolving",
+  "Resolved",
+  "Refunded",
+  "PendingVerification",
+] as const;
+
+export type EscrowState = (typeof ESCROW_STATES)[number];
+
+export const ESCROW_SETTLEMENT_TYPES = [
+  "release",
+  "distribute",
+  "refund",
+] as const;
+
+export type EscrowSettlementType = (typeof ESCROW_SETTLEMENT_TYPES)[number];
 
 // ── Event Topics ────────────────────────────────────────────────────────────
 
@@ -368,6 +398,20 @@ export function validateContractMethod(method: string): string | null {
 export function validateContractErrorCode(code: number): string | null {
   if (code < 1 || code > 255) {
     return `Invalid contract error code ${code}; expected 1-255`;
+  }
+  return null;
+}
+
+export function validateEscrowState(state: string): string | null {
+  if (!(ESCROW_STATES as readonly string[]).includes(state)) {
+    return `Unknown escrow state: ${state}`;
+  }
+  return null;
+}
+
+export function validateEscrowSettlementType(settlementType: string): string | null {
+  if (!(ESCROW_SETTLEMENT_TYPES as readonly string[]).includes(settlementType)) {
+    return `Unknown escrow settlement type: ${settlementType}`;
   }
   return null;
 }

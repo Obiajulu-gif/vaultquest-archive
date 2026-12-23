@@ -107,6 +107,36 @@ describe("EscrowService settlement pipeline", () => {
     expect(horizon.submits).toHaveLength(1); // not resubmitted
   });
 
+  it("treats a refunded vault as terminal and does not resubmit a conflicting retry", async () => {
+    const horizon = scriptedHorizon([{ hash: "tx_refund", successful: true, resultCode: "tx_success" }]);
+    const svc = new EscrowService({
+      prisma: db.prisma, horizon, signer: makeSigner(), assembler,
+      networkPassphrase: PASSPHRASE, sleep: async () => {}
+    });
+
+    const first = await svc.settleVault({
+      vaultId: "v-refund",
+      settlementType: "refund",
+      recipient: "GFUNDER",
+      amount: "100",
+    });
+    const retry = await svc.settleVault({
+      vaultId: "v-refund",
+      settlementType: "release",
+      recipient: "GWIN",
+      amount: "100",
+    });
+
+    expect(first.state).toBe("Resolved");
+    expect(retry.state).toBe("Resolved");
+    expect(retry.alreadySettled).toBe(true);
+    expect(retry.txHash).toBe("tx_refund");
+    expect(horizon.submits).toHaveLength(1);
+
+    const row = await db.prisma.vaultSettlement.findUnique({ where: { vaultId: "v-refund" } });
+    expect(row?.state).toBe("Refunded");
+  });
+
   it("retries on a transient tx_bad_seq, reloading the sequence each time", async () => {
     const horizon = scriptedHorizon([
       { hash: "", successful: false, resultCode: "tx_bad_seq" },

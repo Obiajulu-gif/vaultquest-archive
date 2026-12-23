@@ -20,13 +20,23 @@ import {
   validateContractEvent,
   validateContractMethod,
   validateContractErrorCode,
+  ESCROW_STATES,
+  ESCROW_SETTLEMENT_TYPES,
+  validateEscrowState,
+  validateEscrowSettlementType,
   type ContractErrorCode,
   type EventTopicKey,
 } from "@drip-pool/canonical-spec.js";
 
 // Import backend types for validation
 import type { ActionType, ActionStatus } from "@trustquest/backend/src/constants.js";
-import { ACTION_TYPES, ACTION_STATUSES, ERROR_CODES } from "@trustquest/backend/src/constants.js";
+import {
+  ACTION_TYPES,
+  ACTION_STATUSES,
+  ERROR_CODES,
+  VAULT_STATES,
+  ESCROW_SETTLEMENT_TYPES as BACKEND_ESCROW_SETTLEMENT_TYPES,
+} from "@trustquest/backend/src/constants.js";
 import type { ContractErrorKind } from "@vaultquest/stellar-wallet-connect/src/vault/contract/types.js";
 
 // Import backend indexer types
@@ -452,7 +462,38 @@ describe("Cross-stack: Wallet Error Kinds", () => {
   });
 });
 
-// ── 8. Struct Field Conformance ─────────────────────────────────────────────
+// ── 8. Escrow State Conformance ─────────────────────────────────────────────
+
+describe("Cross-stack: Escrow States", () => {
+  it("canonical escrow states match the backend vault settlement states", () => {
+    expect([...ESCROW_STATES]).toEqual([...VAULT_STATES]);
+  });
+
+  it("canonical settlement types match backend settlement types", () => {
+    expect([...ESCROW_SETTLEMENT_TYPES]).toEqual([...BACKEND_ESCROW_SETTLEMENT_TYPES]);
+  });
+
+  it("validates normal and terminal escrow states", () => {
+    expect(validateEscrowState("Unresolved")).toBeNull();
+    expect(validateEscrowState("Resolving")).toBeNull();
+    expect(validateEscrowState("Resolved")).toBeNull();
+    expect(validateEscrowState("Refunded")).toBeNull();
+    expect(validateEscrowState("PendingVerification")).toBeNull();
+  });
+
+  it("rejects unknown escrow states and settlement types", () => {
+    expect(validateEscrowState("Released")).toContain("Unknown escrow state");
+    expect(validateEscrowSettlementType("cancel")).toContain("Unknown escrow settlement type");
+  });
+
+  it("validates release, distribute, and refund settlement types", () => {
+    for (const settlementType of ESCROW_SETTLEMENT_TYPES) {
+      expect(validateEscrowSettlementType(settlementType)).toBeNull();
+    }
+  });
+});
+
+// ── 9. Struct Field Conformance ─────────────────────────────────────────────
 
 describe("Cross-stack: Struct Fields", () => {
   it("Pool struct has all required fields", () => {

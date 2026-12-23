@@ -16,7 +16,8 @@
     "AlreadySigned": 10,
     "ProposalNotFound": 11,
     "ProposalExpired": 12,
-    "InvalidAction": 13
+    "InvalidAction": 13,
+    "InsufficientPrizeReserve": 92
   },
   "events": {
     "pool/created": {

@@ -51,6 +51,7 @@ export const CONTRACT_ERRORS = {
   StrategyCodeHashNotAllowed: 76,
   BalanceVerificationFailed: 77,
   TokenDecimalsNotConfigured: 75,
+  InsufficientPrizeReserve: 92,
 } as const;
 
 export type ContractErrorCode = keyof typeof CONTRACT_ERRORS;
@@ -248,6 +249,7 @@ export const CONTRACT_TO_BACKEND_ERRORS: Record<ContractErrorCode, string> = {
   StrategyCodeHashNotAllowed: "FORBIDDEN",
   BalanceVerificationFailed: "REVERTED_ON_CHAIN",
   TokenDecimalsNotConfigured: "INVALID_PAYLOAD",
+  InsufficientPrizeReserve: "VAULT_INSUFFICIENT_YIELD_RESERVE",
 };
 
 /** Maps contract error codes to wallet ContractErrorKind values. */
@@ -291,6 +293,7 @@ export const CONTRACT_TO_WALLET_ERRORS: Record<ContractErrorCode, string> = {
   StrategyCodeHashNotAllowed: "contract_error",
   BalanceVerificationFailed: "contract_error",
   TokenDecimalsNotConfigured: "contract_error",
+  InsufficientPrizeReserve: "contract_error",
 };
 
 // ── Validation Helpers ──────────────────────────────────────────────────────
@@ -363,8 +366,8 @@ export function validateContractMethod(method: string): string | null {
  * Returns null if valid, or an error message.
  */
 export function validateContractErrorCode(code: number): string | null {
-  if (code < 1 || code > 77) {
-    return `Invalid contract error code ${code}; expected 1-77`;
+  if (code < 1 || code > 255) {
+    return `Invalid contract error code ${code}; expected 1-255`;
   }
   return null;
 }

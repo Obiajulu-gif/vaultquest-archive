@@ -2416,6 +2416,7 @@ fn settle_round_twice_fails() {
     client.seed_admin(&admin, &Address::generate(&env)); // #657: round-open requires >= Threshold admins
     let round_id = client.open_round(&admin);
     client.lock_round(&admin, &round_id);
+    client.add_yield(&admin, &100);
     client.settle_round(&admin, &round_id, &100, &0);
 
     assert_eq!(
@@ -2424,6 +2425,53 @@ fn settle_round_twice_fails() {
     );
     // First settlement's values are untouched by the rejected second call.
     assert_eq!(client.round(&round_id).realized_yield, 100);
+}
+
+#[test]
+fn settle_round_requires_sufficient_prize_reserve_and_retry_succeeds() {
+    let (env, client, admin) = setup();
+    client.seed_admin(&admin, &Address::generate(&env));
+    let round_id = client.open_round(&admin);
+    client.lock_round(&admin, &round_id);
+
+    assert_eq!(
+        client.try_settle_round(&admin, &round_id, &60, &40),
+        Err(Ok(Error::InsufficientPrizeReserve))
+    );
+
+    let round = client.round(&round_id);
+    assert_eq!(round.status, RoundStatus::Locked);
+    assert_eq!(round.realized_yield, 0);
+    assert_eq!(round.prize_reserve, 0);
+    assert_eq!(client.pool().distributable_yield, 0);
+
+    client.add_yield(&admin, &150);
+    client.settle_round(&admin, &round_id, &60, &40);
+
+    let round = client.round(&round_id);
+    assert_eq!(round.status, RoundStatus::Settled);
+    assert_eq!(round.realized_yield, 60);
+    assert_eq!(round.prize_reserve, 40);
+    assert_eq!(client.pool().distributable_yield, 50);
+}
+
+#[test]
+fn settle_round_rejects_unauthorized_caller_without_mutation() {
+    let (env, client, admin) = setup();
+    client.seed_admin(&admin, &Address::generate(&env));
+    let round_id = client.open_round(&admin);
+    client.lock_round(&admin, &round_id);
+    client.add_yield(&admin, &100);
+
+    let rando = Address::generate(&env);
+    assert_eq!(
+        client.try_settle_round(&rando, &round_id, &100, &0),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    let round = client.round(&round_id);
+    assert_eq!(round.status, RoundStatus::Locked);
+    assert_eq!(client.pool().distributable_yield, 100);
 }
 
 #[test]

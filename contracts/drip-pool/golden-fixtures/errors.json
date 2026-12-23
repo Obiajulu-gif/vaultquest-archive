@@ -67,6 +67,11 @@
       "code": 13,
       "backend_error": "INVALID_PAYLOAD",
       "wallet_error_kind": "contract_error"
+    },
+    "InsufficientPrizeReserve": {
+      "code": 100,
+      "backend_error": "VAULT_INSUFFICIENT_YIELD_RESERVE",
+      "wallet_error_kind": "contract_error"
     }
   }
 }

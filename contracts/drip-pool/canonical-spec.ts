@@ -61,7 +61,7 @@ export const CONTRACT_ERRORS = {
   StrategyCodeHashNotAllowed: 76,
   BalanceVerificationFailed: 77,
   TokenDecimalsNotConfigured: 75,
-  MaxDepositExceeded: 78,
+  InsufficientPrizeReserve: 100,
 } as const;
 
 export type ContractErrorCode = keyof typeof CONTRACT_ERRORS;
@@ -279,7 +279,7 @@ export const CONTRACT_TO_BACKEND_ERRORS: Record<ContractErrorCode, string> = {
   StrategyCodeHashNotAllowed: "FORBIDDEN",
   BalanceVerificationFailed: "REVERTED_ON_CHAIN",
   TokenDecimalsNotConfigured: "INVALID_PAYLOAD",
-  MaxDepositExceeded: "REVERTED_ON_CHAIN",
+  InsufficientPrizeReserve: "VAULT_INSUFFICIENT_YIELD_RESERVE",
 };
 
 /** Maps contract error codes to wallet ContractErrorKind values. */
@@ -323,7 +323,7 @@ export const CONTRACT_TO_WALLET_ERRORS: Record<ContractErrorCode, string> = {
   StrategyCodeHashNotAllowed: "contract_error",
   BalanceVerificationFailed: "contract_error",
   TokenDecimalsNotConfigured: "contract_error",
-  MaxDepositExceeded: "contract_error",
+  InsufficientPrizeReserve: "contract_error",
 };
 
 // ── Validation Helpers ──────────────────────────────────────────────────────

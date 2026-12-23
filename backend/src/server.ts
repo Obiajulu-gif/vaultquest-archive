@@ -29,6 +29,7 @@ import { isSameDatabase } from "./services/backupService.js";
 import { SearchIndexService } from "./services/search/searchIndexService.js";
 import { SearchIndexRepairService } from "./services/search/searchIndexRepairService.js";
 import { PrismaProjectionRebuildStore, isIndexerFenced } from "./services/projectionRebuild.js";
+import { keyRingFromConfig } from "./services/keyRotation.js";
 
 let loadManifest:
   typeof import("../../../lib/deployment-manifest.js").loadManifest | undefined;
@@ -117,7 +118,13 @@ const cacheService = new CacheService(
 const app = buildApp({
   prisma,
   internalSecret: env.INTERNAL_SERVICE_SECRET,
-  apiKey: env.API_KEY,
+  // #1277: API_KEY_PREVIOUS stays valid until API_KEY_PREVIOUS_EXPIRES_AT.
+  apiKey: keyRingFromConfig({
+    name: "API_KEY",
+    current: env.API_KEY,
+    previous: env.API_KEY_PREVIOUS,
+    previousExpiresAt: env.API_KEY_PREVIOUS_EXPIRES_AT,
+  }),
   logger,
   cacheService,
   searchIndexService,

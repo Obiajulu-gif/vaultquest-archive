@@ -12,6 +12,7 @@
  *   pnpm --filter backend repair:orphans -- --actor-role operator --dry-run
  *   pnpm --filter backend repair:orphans -- --actor-role operator --batch-size 25
  *   pnpm --filter backend repair:orphans -- --resume --job-id <id> --actor-role admin
+ *   pnpm --filter backend repair:orphans -- --resume --job-id <id> --max-batches 5 --actor-role admin
  *   pnpm --filter backend repair:orphans -- --status --job-id <id> --actor-role auditor
  *   pnpm --filter backend repair:orphans -- --list --actor-role auditor --json
  *   pnpm --filter backend repair:orphans -- --input fixtures/repair.json --dry-run --actor-role auditor
@@ -22,6 +23,9 @@
  *   - `viewer` is rejected before any state is read or written.
  *
  * Failure and recovery behavior:
+ *   - `--max-batches N` bounds one resume to N batches; the job is saved as
+ *     `paused` with its cursor and a later `--resume` continues from there.
+ *     If the data runs out exactly at the limit, one more resume completes it.
  *   - A record-level failure is isolated and recorded on the checkpoint; the
  *     batch continues and the job can be resumed later.
  *   - If the process dies mid-batch, the previous checkpoint remains intact
@@ -63,6 +67,8 @@ export interface OrphanRepairCliOptions {
   input?: string;
   dryRun?: boolean;
   batchSize?: number;
+  /** Stop a resume after this many batches (checkpointed as paused). */
+  maxBatches?: number;
   phases?: RepairPhase[];
   actorId?: string;
   actorRole?: RepairActorRole;
@@ -158,6 +164,19 @@ export function parseArgs(args: string[]): OrphanRepairCliOptions {
           );
         }
         options.batchSize = batchSize;
+        break;
+      }
+      case "--max-batches": {
+        const raw = next(++i, arg);
+        const maxBatches = Number.parseInt(raw, 10);
+        if (!/^\d+$/.test(raw) || maxBatches < 1 || maxBatches > 10_000) {
+          throw new AppError(
+            ERROR_CODES.INVALID_PAYLOAD,
+            400,
+            `--max-batches must be an integer between 1 and 10000 (received "${raw}").`
+          );
+        }
+        options.maxBatches = maxBatches;
         break;
       }
       case "--phases": {
@@ -263,7 +282,10 @@ export async function runOrphanRepairCommand(
       if (!options.jobId) {
         throw new AppError(ERROR_CODES.INVALID_PAYLOAD, 400, "--job-id is required with --resume.");
       }
-      return engine.resumeJob(options.jobId, { batchSize: options.batchSize });
+      return engine.resumeJob(options.jobId, {
+        batchSize: options.batchSize,
+        maxBatches: options.maxBatches
+      });
     }
 
     const startOptions: StartRepairOptions = {

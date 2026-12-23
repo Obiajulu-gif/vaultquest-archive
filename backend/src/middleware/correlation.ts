@@ -23,12 +23,16 @@ const plugin: FastifyPluginAsync = async (app) => {
     req.log = req.log.child({ correlation_id: id });
   });
 
-  // Ensure correlation ID is propagated to all responses via X-Correlation-Id header
-  app.addHook("onSend", async (req, reply, done) => {
+  // Ensure correlation ID is propagated to all responses via X-Correlation-Id header.
+  // #1275: async hooks receive the payload as their third argument and must
+  // return it. Calling it as a `done` callback threw a TypeError inside
+  // onSend, which made Fastify replace every structured (problem-details)
+  // body with its generic `{ statusCode, error, message }` fallback.
+  app.addHook("onSend", async (req, reply, payload) => {
     if (req.correlationId) {
       reply.header("X-Correlation-Id", req.correlationId);
     }
-    done();
+    return payload;
   });
 };
 

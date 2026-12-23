@@ -380,6 +380,8 @@ export class ResumableRepairEngine {
   private activeJobs = new Set<string>();
   private pauseFlags = new Set<string>();
   private cancelFlags = new Set<string>();
+  /** Remaining batches for a bounded resume (--max-batches, #1101). */
+  private batchBudgets = new Map<string, number>();
 
   constructor(options: {
     dataSource: RepairDataSource;
@@ -445,6 +447,10 @@ export class ResumableRepairEngine {
     }
     checkpoint.updatedAt = new Date().toISOString();
     await this.checkpointStore.save(checkpoint);
+
+    if (options.maxBatches !== undefined) {
+      this.batchBudgets.set(jobId, Math.max(1, Math.floor(options.maxBatches)));
+    }
 
     return this.runJobExecution(checkpoint, {
       dryRun: checkpoint.dryRun,
@@ -555,9 +561,29 @@ export class ResumableRepairEngine {
       this.activeJobs.delete(checkpoint.jobId);
       this.pauseFlags.delete(checkpoint.jobId);
       this.cancelFlags.delete(checkpoint.jobId);
+      this.batchBudgets.delete(checkpoint.jobId);
     }
 
     return checkpoint;
+  }
+
+  /**
+   * Spends one batch of a bounded run. When the budget is exhausted the job is
+   * checkpointed as `paused` at the batch boundary, so a later resume continues
+   * from the saved cursor. Unbounded runs (no budget) always proceed.
+   */
+  private async takeBatch(checkpoint: RepairCheckpoint): Promise<boolean> {
+    const remaining = this.batchBudgets.get(checkpoint.jobId);
+    if (remaining === undefined) return true;
+    if (remaining > 0) {
+      this.batchBudgets.set(checkpoint.jobId, remaining - 1);
+      return true;
+    }
+    this.pauseFlags.add(checkpoint.jobId);
+    checkpoint.status = "paused";
+    checkpoint.updatedAt = new Date().toISOString();
+    await this.checkpointStore.save(checkpoint);
+    return false;
   }
 
   // ─── Phase Handlers ─────────────────────────────────────────────────────────
@@ -567,6 +593,7 @@ export class ResumableRepairEngine {
 
     while (hasMore) {
       if (this.pauseFlags.has(checkpoint.jobId) || this.cancelFlags.has(checkpoint.jobId)) break;
+      if (!(await this.takeBatch(checkpoint))) break;
 
       const batch = await this.dataSource.fetchStaleActions(
         checkpoint.cursor,
@@ -623,6 +650,7 @@ export class ResumableRepairEngine {
 
     while (hasMore) {
       if (this.pauseFlags.has(checkpoint.jobId) || this.cancelFlags.has(checkpoint.jobId)) break;
+      if (!(await this.takeBatch(checkpoint))) break;
 
       const batch = await this.dataSource.fetchStalePendingEvents(
         checkpoint.cursor,
@@ -673,6 +701,7 @@ export class ResumableRepairEngine {
 
     while (hasMore) {
       if (this.pauseFlags.has(checkpoint.jobId) || this.cancelFlags.has(checkpoint.jobId)) break;
+      if (!(await this.takeBatch(checkpoint))) break;
 
       const batch = await this.dataSource.fetchUnresolvedSettlements(
         checkpoint.cursor,

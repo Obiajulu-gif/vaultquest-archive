@@ -3,6 +3,8 @@ import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 export const RECEIPT_VERSION = 1;
 export const RECEIPT_ALGORITHM = "ed25519";
 export const RECEIPT_DOMAIN = "vaultquest-receipt:v1\n";
+export const AUDIT_BUNDLE_SCHEMA = "vaultquest.admin-action-receipt-bundle.v1";
+export const AUDIT_BUNDLE_DOMAIN = "vaultquest-audit-bundle:v1\n";
 
 /** Chain sentinel used by the first admin-change receipt in a ledger (#1163). */
 export const AUDIT_RECEIPT_GENESIS_HASH = "GENESIS";
@@ -15,6 +17,13 @@ export const AUDIT_RECEIPT_CHAIN_REASONS = Object.freeze({
   ROLLBACK_TARGET_NOT_FOUND: "AUDIT_RECEIPT_ROLLBACK_TARGET_NOT_FOUND",
   ROLLBACK_LINK_INVALID: "AUDIT_RECEIPT_ROLLBACK_LINK_INVALID",
   TARGET_RECEIPT_INVALID: "AUDIT_RECEIPT_TARGET_INVALID",
+  CONFLICTING_CHANGE_ID: "AUDIT_RECEIPT_CONFLICTING_CHANGE_ID",
+  KEY_ALREADY_EXISTS: "AUDIT_RECEIPT_KEY_ALREADY_EXISTS",
+  BUNDLE_MALFORMED: "AUDIT_BUNDLE_MALFORMED",
+  BUNDLE_DIGEST_MISMATCH: "AUDIT_BUNDLE_DIGEST_MISMATCH",
+  BUNDLE_SIGNATURE_INVALID: "AUDIT_BUNDLE_SIGNATURE_INVALID",
+  MERKLE_ROOT_MISMATCH: "AUDIT_BUNDLE_MERKLE_ROOT_MISMATCH",
+  HEAD_HASH_MISMATCH: "AUDIT_BUNDLE_HEAD_HASH_MISMATCH",
 });
 
 export const PRIVILEGED_AUDIT_OPERATIONS = [
@@ -46,6 +55,7 @@ const STATUS_TO_STAGE = {
 };
 
 const AUTHORIZED_ISSUER_ROLES = new Set(["admin", "security_officer"]);
+const AUTHORIZED_EXPORT_ROLES = new Set(["admin", "security_officer", "auditor"]);
 
 export class AuditReceiptAuthorizationError extends Error {
   constructor(message) {
@@ -57,11 +67,11 @@ export class AuditReceiptAuthorizationError extends Error {
 }
 
 export class AuditReceiptValidationError extends Error {
-  constructor(message, code = "AUDIT_RECEIPT_INVALID") {
+  constructor(message, code = "AUDIT_RECEIPT_INVALID", statusCode = 400) {
     super(message);
     this.name = "AuditReceiptValidationError";
     this.code = code;
-    this.statusCode = 400;
+    this.statusCode = statusCode;
   }
 }
 
@@ -288,14 +298,80 @@ export async function issuePrivilegedAuditReceipt({
 }
 
 /**
- * Verify a signed audit receipt's Ed25519 signature, domain, and receiptId integrity.
+ * Authorize an actor to export audit-grade receipt bundles (#1293).
+ * Time: O(S) where S = actor.scopes.length; Space: O(1).
  */
-export function verifyAuditReceipt(envelope, publicKeyPem) {
+export function authorizeAuditReceiptExporter(actor) {
+  if (!actor || typeof actor.id !== "string" || !actor.id.trim()) {
+    throw new AuditReceiptAuthorizationError("Authenticated actor is required to export audit receipts.");
+  }
+  const role = typeof actor.role === "string" ? actor.role.toLowerCase() : "";
+  const hasScope = Array.isArray(actor.scopes) && actor.scopes.includes("audit:export");
+  if (!AUTHORIZED_EXPORT_ROLES.has(role) && !hasScope) {
+    throw new AuditReceiptAuthorizationError(
+      `Actor ${actor.id} with role '${role || "none"}' is not authorized to export audit receipt bundles.`,
+    );
+  }
+  return true;
+}
+
+/**
+ * Resolve a verification public key PEM from either a single PEM string or a
+ * key ring (Map<keyId, pem> or plain object Record<keyId, pem>). O(1) lookup.
+ */
+function resolveVerificationKey(publicKeyOrRing, keyId) {
+  if (typeof publicKeyOrRing === "string") {
+    return publicKeyOrRing;
+  }
+  if (publicKeyOrRing instanceof Map) {
+    return typeof keyId === "string" ? (publicKeyOrRing.get(keyId) ?? null) : null;
+  }
+  if (publicKeyOrRing && typeof publicKeyOrRing === "object" && typeof keyId === "string") {
+    if (Object.prototype.hasOwnProperty.call(publicKeyOrRing, keyId)) {
+      const candidate = publicKeyOrRing[keyId];
+      return typeof candidate === "string" ? candidate : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Compute a deterministic SHA-256 binary Merkle root over receipt payload digests (#1293).
+ * Time: O(N) hash operations; Space: O(N) bounded by leaf count.
+ */
+export function computeReceiptMerkleRoot(envelopes) {
+  if (!Array.isArray(envelopes) || envelopes.length === 0) {
+    return AUDIT_RECEIPT_GENESIS_HASH;
+  }
+  let level = envelopes.map((env) => sha256Hex(`leaf:${env?.payloadDigest ?? ""}`));
+  while (level.length > 1) {
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) {
+      const left = level[i];
+      const right = i + 1 < level.length ? level[i + 1] : left;
+      next.push(sha256Hex(`node:${left}:${right}`));
+    }
+    level = next;
+  }
+  return level[0];
+}
+
+/**
+ * Verify a signed audit receipt's Ed25519 signature, domain, and receiptId integrity.
+ * Accepts either a single PEM string or a key ring (Map / Record keyed by keyId).
+ * Time: O(P) where P = canonical payload size; Space: O(P).
+ */
+export function verifyAuditReceipt(envelope, publicKeyOrRing) {
   if (!envelope || !envelope.payload || !envelope.signature) {
     return { valid: false, reason: "MALFORMED_ENVELOPE" };
   }
   if (envelope.algorithm !== RECEIPT_ALGORITHM || envelope.domain !== RECEIPT_DOMAIN) {
     return { valid: false, reason: "UNSUPPORTED_ALGORITHM_OR_DOMAIN" };
+  }
+
+  const publicKeyPem = resolveVerificationKey(publicKeyOrRing, envelope.keyId);
+  if (!publicKeyPem) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.VERIFICATION_KEY_MISSING };
   }
 
   const expectedReceiptId = sha256Hex(`${envelope.payload.actionId}:${envelope.payload.stage}`);
@@ -324,14 +400,16 @@ export function verifyAuditReceipt(envelope, publicKeyPem) {
 }
 
 /**
- * Verify an ordered admin-change receipt chain (#1163).
+ * Verify an ordered admin-change receipt chain (#1163, #1293).
  *
  * Checks contiguous 1-based sequences, `prevReceiptHash` links to the previous
- * receipt's payload digest, each Ed25519 signature, and that rollback receipts
- * point backwards to a receipt earlier in the same chain.
+ * receipt's payload digest, each Ed25519 signature (supporting key rotation via
+ * key rings), and that rollback receipts point backwards to an earlier receipt.
+ *
+ * Time: O(N) total (O(1) rollback-target lookup via Set); Space: O(N) for seen receipt IDs.
  */
-export function verifyAdminChangeReceiptChain(envelopes, publicKeyPem) {
-  if (!publicKeyPem) {
+export function verifyAdminChangeReceiptChain(envelopes, publicKeyOrRing) {
+  if (!publicKeyOrRing) {
     return {
       valid: false,
       reason: AUDIT_RECEIPT_CHAIN_REASONS.VERIFICATION_KEY_MISSING,
@@ -347,6 +425,8 @@ export function verifyAdminChangeReceiptChain(envelopes, publicKeyPem) {
   }
 
   let expectedPrevHash = AUDIT_RECEIPT_GENESIS_HASH;
+  const seenReceiptIds = new Set();
+
   for (let i = 0; i < envelopes.length; i += 1) {
     const envelope = envelopes[i];
     const payload = envelope?.payload;
@@ -364,26 +444,99 @@ export function verifyAdminChangeReceiptChain(envelopes, publicKeyPem) {
       return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.CHAIN_BROKEN, checked: i };
     }
 
-    const single = verifyAuditReceipt(envelope, publicKeyPem);
+    const single = verifyAuditReceipt(envelope, publicKeyOrRing);
     if (!single.valid) return { valid: false, reason: single.reason, checked: i };
 
-    if (payload.rollbackOfReceiptId) {
-      const targetIndex = envelopes.findIndex(
-        (candidate) => candidate?.payload?.receiptId === payload.rollbackOfReceiptId,
-      );
-      if (targetIndex < 0 || targetIndex >= i) {
-        return {
-          valid: false,
-          reason: AUDIT_RECEIPT_CHAIN_REASONS.ROLLBACK_LINK_INVALID,
-          checked: i,
-        };
-      }
+    if (payload.rollbackOfReceiptId && !seenReceiptIds.has(payload.rollbackOfReceiptId)) {
+      return {
+        valid: false,
+        reason: AUDIT_RECEIPT_CHAIN_REASONS.ROLLBACK_LINK_INVALID,
+        checked: i,
+      };
     }
 
+    seenReceiptIds.add(payload.receiptId);
     expectedPrevHash = envelope.payloadDigest;
   }
 
   return { valid: true, reason: null, checked: envelopes.length };
+}
+
+/**
+ * Offline verification of an exported audit-grade receipt bundle (#1293).
+ * Verifies schema, bundle digest, Ed25519 signature, Merkle root, head hash,
+ * and every receipt & link in the chain.
+ *
+ * Time: O(N); Space: O(N).
+ */
+export function verifyAuditBundle(bundle, trustedPublicKeys) {
+  if (
+    !bundle ||
+    typeof bundle !== "object" ||
+    bundle.schema !== AUDIT_BUNDLE_SCHEMA ||
+    !Array.isArray(bundle.receipts) ||
+    typeof bundle.signature !== "string" ||
+    typeof bundle.keyId !== "string" ||
+    typeof bundle.bundleDigest !== "string"
+  ) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.BUNDLE_MALFORMED, checked: 0 };
+  }
+
+  // Fail-closed trust anchor: callers MUST supply trustedPublicKeys explicitly.
+  // Never fall back to `bundle.keySet`, which is untrusted data inside the bundle.
+  if (!trustedPublicKeys) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.VERIFICATION_KEY_MISSING, checked: 0 };
+  }
+  const keyRing = trustedPublicKeys;
+  const bundleKeyPem = resolveVerificationKey(keyRing, bundle.keyId);
+  if (!bundleKeyPem) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.VERIFICATION_KEY_MISSING, checked: 0 };
+  }
+
+  const unsignedBundle = {
+    schema: bundle.schema,
+    exportedAt: bundle.exportedAt,
+    exportedBy: bundle.exportedBy,
+    chainLength: bundle.chainLength,
+    headReceiptHash: bundle.headReceiptHash,
+    merkleRoot: bundle.merkleRoot,
+    keySet: bundle.keySet,
+    receipts: bundle.receipts,
+  };
+  const canonicalBundle = canonicalJson(unsignedBundle);
+  if (sha256Hex(canonicalBundle) !== bundle.bundleDigest) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.BUNDLE_DIGEST_MISMATCH, checked: 0 };
+  }
+
+  const sigMessage = Buffer.from(`${AUDIT_BUNDLE_DOMAIN}${canonicalBundle}`, "utf8");
+  let sigOk = false;
+  try {
+    sigOk = verify(null, sigMessage, bundleKeyPem, Buffer.from(bundle.signature, "base64"));
+  } catch {
+    sigOk = false;
+  }
+  if (!sigOk) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.BUNDLE_SIGNATURE_INVALID, checked: 0 };
+  }
+
+  if (bundle.chainLength !== bundle.receipts.length) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.BUNDLE_MALFORMED, checked: 0 };
+  }
+
+  const expectedHead =
+    bundle.receipts.length > 0
+      ? bundle.receipts[bundle.receipts.length - 1].payloadDigest
+      : AUDIT_RECEIPT_GENESIS_HASH;
+  if (bundle.headReceiptHash !== expectedHead) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.HEAD_HASH_MISMATCH, checked: 0 };
+  }
+
+  const expectedMerkle = computeReceiptMerkleRoot(bundle.receipts);
+  if (bundle.merkleRoot !== expectedMerkle) {
+    return { valid: false, reason: AUDIT_RECEIPT_CHAIN_REASONS.MERKLE_ROOT_MISMATCH, checked: 0 };
+  }
+
+  return verifyAdminChangeReceiptChain(bundle.receipts, keyRing);
 }
 
 /**
@@ -399,7 +552,13 @@ export function verifyAdminChangeReceiptChain(envelopes, publicKeyPem) {
  * all persisted envelopes in insertion order.
  */
 export class AdminChangeReceiptChain {
-  constructor({ signer, store = new InMemoryAuditReceiptStore(), maxRetries = 2, nowFn = () => new Date() } = {}) {
+  constructor({
+    signer,
+    store = new InMemoryAuditReceiptStore(),
+    maxRetries = 2,
+    nowFn = () => new Date(),
+    trustedPublicKeys = null,
+  } = {}) {
     if (!signer?.privateKeyPem || !signer?.keyId) {
       throw new AuditReceiptValidationError("Valid Ed25519 signer (keyId, privateKeyPem) is required.");
     }
@@ -408,26 +567,66 @@ export class AdminChangeReceiptChain {
     this.maxRetries = maxRetries;
     this.nowFn = nowFn;
     this.entries = typeof store.list === "function" ? store.list() : [];
+    // O(1) secondary indices for idempotent lookup, conflict detection, and rollback target resolution (#1293).
+    this.byChangeId = new Map();
+    this.byReceiptId = new Map();
+    this.intentDigestByChangeId = new Map();
+    for (const envelope of this.entries) {
+      if (envelope?.payload?.idempotencyKey) {
+        this.byChangeId.set(envelope.payload.idempotencyKey, envelope);
+      }
+      if (envelope?.payload?.receiptId) {
+        this.byReceiptId.set(envelope.payload.receiptId, envelope);
+      }
+    }
+    // Key ring retains retired public keys across rotations so historical receipts stay verifiable.
+    this.trustedKeys = new Map();
+    if (trustedPublicKeys instanceof Map) {
+      for (const [k, v] of trustedPublicKeys.entries()) this.trustedKeys.set(k, v);
+    } else if (trustedPublicKeys && typeof trustedPublicKeys === "object") {
+      for (const [k, v] of Object.entries(trustedPublicKeys)) this.trustedKeys.set(k, v);
+    }
+    if (signer.publicKeyPem) {
+      this.trustedKeys.set(signer.keyId, signer.publicKeyPem);
+    }
   }
 
-  /** Payload digest of the most recent receipt, or the chain genesis sentinel. */
+  /** Payload digest of the most recent receipt, or the chain genesis sentinel. O(1). */
   get head() {
     const last = this.entries[this.entries.length - 1];
     return last?.payloadDigest ?? AUDIT_RECEIPT_GENESIS_HASH;
+  }
+
+  /** Snapshot of trusted public keys (active + retired) for offline verification. O(K). */
+  getTrustedKeySet() {
+    return Object.fromEntries(this.trustedKeys.entries());
   }
 
   listReceipts() {
     return this.entries.map((envelope) => structuredClone(envelope));
   }
 
+  /** O(1) lookup by changeId. */
   getReceiptByChangeId(changeId) {
-    const found = this.entries.find((envelope) => envelope.payload.idempotencyKey === changeId);
+    const found = this.byChangeId.get(changeId);
+    return found ? structuredClone(found) : null;
+  }
+
+  /** O(1) lookup by receiptId. */
+  getReceiptById(receiptId) {
+    const found = this.byReceiptId.get(receiptId);
     return found ? structuredClone(found) : null;
   }
 
   /**
-   * Sign and persist an admin-change receipt. A repeated `changeId` returns the
-   * original receipt instead of advancing the chain (idempotent retry).
+   * Sign and persist an admin-change receipt.
+   *
+   * Idempotent retry (#1163, #1293): repeating the same `changeId` with the same
+   * mutation intent returns the original receipt in O(1) without advancing the
+   * chain. Reusing a `changeId` for a conflicting actor/operation/target/state
+   * fails closed with 409 CONFLICTING_CHANGE_ID.
+   *
+   * Time: O(1) amortized (excluding payload canonicalization); Space: O(1) per receipt.
    */
   async recordChange({
     changeId,
@@ -450,9 +649,31 @@ export class AdminChangeReceiptChain {
       );
     }
 
-    const duplicate = this.getReceiptByChangeId(changeId);
+    const intentDigest = sha256Hex(
+      canonicalJson({
+        actorId: actor.id,
+        operation,
+        target: target ?? null,
+        beforeState,
+        afterState,
+      }),
+    );
+
+    const duplicate = this.byChangeId.get(changeId);
     if (duplicate) {
-      return { envelope: duplicate, created: false, deduplicatedRetry: true };
+      const recordedIntent = this.intentDigestByChangeId.get(changeId);
+      const structuralMatch =
+        duplicate.payload.actor?.id === actor.id &&
+        duplicate.payload.operation === operation &&
+        (duplicate.payload.target ?? null) === (target ?? null);
+      if (!structuralMatch || (recordedIntent && recordedIntent !== intentDigest)) {
+        throw new AuditReceiptValidationError(
+          `changeId '${changeId}' was already committed with different mutation intent.`,
+          AUDIT_RECEIPT_CHAIN_REASONS.CONFLICTING_CHANGE_ID,
+          409,
+        );
+      }
+      return { envelope: structuredClone(duplicate), created: false, deduplicatedRetry: true };
     }
 
     const timestamp = occurredAt ?? this.nowFn().toISOString();
@@ -481,14 +702,94 @@ export class AdminChangeReceiptChain {
       store: this.store,
       maxRetries: this.maxRetries,
     });
-    if (result.created) this.entries.push(result.envelope);
+    if (result.created) {
+      this.entries.push(result.envelope);
+      this.byChangeId.set(changeId, result.envelope);
+      this.byReceiptId.set(result.envelope.payload.receiptId, result.envelope);
+      this.intentDigestByChangeId.set(changeId, intentDigest);
+    }
     return { ...result, deduplicatedRetry: !result.created };
   }
 
-  /** Verify every receipt and every link in the chain. */
-  verifyChain(publicKeyPem = this.signer.publicKeyPem) {
+  /**
+   * Rotate the active Ed25519 signing key while recording an audited `key_rotation`
+   * receipt signed by the outgoing key and retaining retired public keys for chain
+   * verification (#1293).
+   */
+  async rotateSigner({ newSigner, actor, reason = "scheduled key rotation", changeId }) {
+    authorizeAuditReceiptIssuer(actor);
+    if (!newSigner?.keyId || !newSigner?.privateKeyPem || !newSigner?.publicKeyPem) {
+      throw new AuditReceiptValidationError(
+        "newSigner must include keyId, privateKeyPem, and publicKeyPem.",
+        AUDIT_RECEIPT_CHAIN_REASONS.INVALID_INPUT,
+      );
+    }
+    if (this.trustedKeys.has(newSigner.keyId)) {
+      throw new AuditReceiptValidationError(
+        `Signing key '${newSigner.keyId}' already exists in trusted key ring.`,
+        AUDIT_RECEIPT_CHAIN_REASONS.KEY_ALREADY_EXISTS,
+        409,
+      );
+    }
+
+    const previousKeyId = this.signer.keyId;
+    const rotationChangeId = changeId ?? `key-rotation:${previousKeyId}->${newSigner.keyId}`;
+    const receipt = await this.recordChange({
+      changeId: rotationChangeId,
+      actor,
+      operation: "key_rotation",
+      target: `signer:${previousKeyId}`,
+      beforeState: { activeKeyId: previousKeyId },
+      afterState: { activeKeyId: newSigner.keyId },
+      reason,
+    });
+
+    this.signer = newSigner;
+    this.trustedKeys.set(newSigner.keyId, newSigner.publicKeyPem);
+    return { receipt, previousKeyId, activeKeyId: newSigner.keyId };
+  }
+
+  /**
+   * Export a signed, Merkle-rooted audit evidence bundle verifiable offline (#1293).
+   * Time: O(N); Space: O(N).
+   */
+  exportAuditBundle({ actor, exportedAt } = {}) {
+    authorizeAuditReceiptExporter(actor);
+    const receipts = typeof this.store.list === "function" ? this.store.list() : this.listReceipts();
+    const headReceiptHash =
+      receipts.length > 0 ? receipts[receipts.length - 1].payloadDigest : AUDIT_RECEIPT_GENESIS_HASH;
+    const merkleRoot = computeReceiptMerkleRoot(receipts);
+    const keySet = this.getTrustedKeySet();
+
+    const unsignedBundle = {
+      schema: AUDIT_BUNDLE_SCHEMA,
+      exportedAt: exportedAt ?? this.nowFn().toISOString(),
+      exportedBy: actor.id,
+      chainLength: receipts.length,
+      headReceiptHash,
+      merkleRoot,
+      keySet,
+      receipts,
+    };
+    const canonicalBundle = canonicalJson(unsignedBundle);
+    const bundleDigest = sha256Hex(canonicalBundle);
+    const sigMessage = Buffer.from(`${AUDIT_BUNDLE_DOMAIN}${canonicalBundle}`, "utf8");
+    const signature = sign(null, sigMessage, this.signer.privateKeyPem).toString("base64");
+
+    return {
+      ...unsignedBundle,
+      algorithm: RECEIPT_ALGORITHM,
+      domain: AUDIT_BUNDLE_DOMAIN,
+      keyId: this.signer.keyId,
+      bundleDigest,
+      signature,
+    };
+  }
+
+  /** Verify every receipt and every link in the chain. Accepts PEM or key ring. */
+  verifyChain(publicKeyOrRing = this.trustedKeys.size > 0 ? this.trustedKeys : this.signer.publicKeyPem) {
     const envelopes = typeof this.store.list === "function" ? this.store.list() : this.entries;
-    return verifyAdminChangeReceiptChain(envelopes, publicKeyPem);
+    return verifyAdminChangeReceiptChain(envelopes, publicKeyOrRing);
   }
 
   /**
@@ -498,7 +799,7 @@ export class AdminChangeReceiptChain {
    */
   async rollback({ targetReceiptId, actor, actorRole, reason = "", beforeState = {}, afterState = {}, correlationId }) {
     authorizeAuditReceiptIssuer(actor);
-    const target = this.entries.find((envelope) => envelope.payload.receiptId === targetReceiptId);
+    const target = this.byReceiptId.get(targetReceiptId);
     if (!target) {
       throw new AuditReceiptValidationError(
         `Receipt ${targetReceiptId} not found.`,
@@ -506,7 +807,8 @@ export class AdminChangeReceiptChain {
       );
     }
 
-    const check = verifyAuditReceipt(target, this.signer.publicKeyPem);
+    const verifierKey = this.trustedKeys.size > 0 ? this.trustedKeys : this.signer.publicKeyPem;
+    const check = verifyAuditReceipt(target, verifierKey);
     if (!check.valid) {
       throw new AuditReceiptValidationError(
         `Cannot roll back an unverified receipt: ${check.reason}`,

@@ -9,6 +9,16 @@
  * @module
  */
 
+// ── Deposit Invariants ──────────────────────────────────────────────────────
+//
+// A single address may not hold more than MAX_DEPOSIT in cumulative deposits.
+// The contract checks the user's existing balance before accepting a deposit
+// and reverts with `MaxDepositExceeded` (error code 78) if the limit would be
+// exceeded. Backend and wallet types must enforce the same cap.
+
+/** Maximum cumulative deposit per user (i128 as string). */
+export const MAX_DEPOSIT = "1000000000000";
+
 // ── Contract Error Codes (Rust Error enum) ──────────────────────────────────
 
 export const CONTRACT_ERRORS = {
@@ -51,6 +61,7 @@ export const CONTRACT_ERRORS = {
   StrategyCodeHashNotAllowed: 76,
   BalanceVerificationFailed: 77,
   TokenDecimalsNotConfigured: 75,
+  MaxDepositExceeded: 78,
 } as const;
 
 export type ContractErrorCode = keyof typeof CONTRACT_ERRORS;
@@ -268,6 +279,7 @@ export const CONTRACT_TO_BACKEND_ERRORS: Record<ContractErrorCode, string> = {
   StrategyCodeHashNotAllowed: "FORBIDDEN",
   BalanceVerificationFailed: "REVERTED_ON_CHAIN",
   TokenDecimalsNotConfigured: "INVALID_PAYLOAD",
+  MaxDepositExceeded: "REVERTED_ON_CHAIN",
 };
 
 /** Maps contract error codes to wallet ContractErrorKind values. */
@@ -311,6 +323,7 @@ export const CONTRACT_TO_WALLET_ERRORS: Record<ContractErrorCode, string> = {
   StrategyCodeHashNotAllowed: "contract_error",
   BalanceVerificationFailed: "contract_error",
   TokenDecimalsNotConfigured: "contract_error",
+  MaxDepositExceeded: "contract_error",
 };
 
 // ── Validation Helpers ──────────────────────────────────────────────────────

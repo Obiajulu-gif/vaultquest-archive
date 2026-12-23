@@ -69,7 +69,7 @@
       "wallet_error_kind": "contract_error"
     },
     "InsufficientPrizeReserve": {
-      "code": 92,
+      "code": 100,
       "backend_error": "VAULT_INSUFFICIENT_YIELD_RESERVE",
       "wallet_error_kind": "contract_error"
     }

@@ -51,7 +51,7 @@ export const CONTRACT_ERRORS = {
   StrategyCodeHashNotAllowed: 76,
   BalanceVerificationFailed: 77,
   TokenDecimalsNotConfigured: 75,
-  InsufficientPrizeReserve: 92,
+  InsufficientPrizeReserve: 100,
 } as const;
 
 export type ContractErrorCode = keyof typeof CONTRACT_ERRORS;

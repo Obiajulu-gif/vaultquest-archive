@@ -258,7 +258,7 @@ pub enum Error {
     RandomnessSeedAlreadyRevealed = 85, // this signer already revealed their seed for this round (#715)
     RandomnessAlreadyResolved = 86, // this round's winning ticket has already been derived (#715)
     RevealWindowNotElapsed = 87, // fallback randomness requested before the reveal grace period passed (#715)
-    InsufficientPrizeReserve = 92, // round payout exceeds the pool's distributable yield (#1319)
+    InsufficientPrizeReserve = 100, // round payout exceeds the pool's distributable yield (#1319)
     RandomnessNotResolved = 88, // select_round_winner called before a winning ticket was derived (#715)
     CanonicalOrderViolation = 89, // candidates submitted out of canonical order, or duplicated (#715)
     NotRoundParticipant = 90, // candidate address never made a round_deposit into this round (#715)

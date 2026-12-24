@@ -114,6 +114,40 @@
       }
     ]
   },
+  "archivedRoundFixtures": [
+    {
+      "name": "archived-round-normalized",
+      "roundId": "round-archived-001",
+      "status": "archived",
+      "fromVersion": "0.9.0",
+      "toVersion": "1.0.0",
+      "input": {
+        "id": "round-archived-001",
+        "vaultId": "vault-alpha",
+        "amount": "500",
+        "currency": "XLM",
+        "schemaVersion": "0.9.0"
+      },
+      "expectedStatus": "migrated"
+    },
+    {
+      "name": "archived-round-retry",
+      "roundId": "round-archived-002",
+      "status": "archived",
+      "fromVersion": "0.9.0",
+      "toVersion": "1.0.0",
+      "failTimes": 1,
+      "maxRetries": 2,
+      "input": {
+        "id": "round-archived-002",
+        "vaultId": "vault-beta",
+        "amount": "750",
+        "currency": "USDC",
+        "schemaVersion": "0.9.0"
+      },
+      "expectedStatus": "migrated"
+    }
+  ],
   "storageFixtures": [
     {
       "name": "storage-forward-step-compatible",

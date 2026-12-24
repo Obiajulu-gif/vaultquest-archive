@@ -77,6 +77,31 @@ describe("DegradedModeService", () => {
     }
   });
 
+  it("treats an indexer outage as read-only degraded state", async () => {
+    service.setDependencyStatus("indexer", "unavailable", "Indexer outage");
+
+    expect(() => service.assertMutationAllowed(["database", "soroban_rpc"])).not.toThrow();
+
+    const result = await service.executeRead({
+      dependency: "indexer",
+      primary: async () => {
+        throw new Error("Indexer unavailable");
+      },
+      fallback: async () => ({
+        value: { roundId: "round-1", status: "unknown", source: "last-known-snapshot" },
+        cachedAt: new Date()
+      })
+    });
+
+    expect(result.degraded).toBe(true);
+    expect(result.stale).toBe(true);
+    expect(result.data).toEqual({
+      roundId: "round-1",
+      status: "unknown",
+      source: "last-known-snapshot"
+    });
+  });
+
   it("fails closed on a critical dependency degradation before the outage threshold", () => {
     service.recordFailure("soroban_rpc", new Error("transient RPC failure"));
 

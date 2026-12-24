@@ -184,6 +184,13 @@ export const VAULT_STATES = [
 ] as const;
 export type VaultState = (typeof VAULT_STATES)[number];
 
+export const ESCROW_SETTLEMENT_TYPES = [
+  "release",
+  "distribute",
+  "refund",
+] as const;
+export type EscrowSettlementType = (typeof ESCROW_SETTLEMENT_TYPES)[number];
+
 /** How a resolved vault disburses its balance on-chain. */
 export const SETTLEMENT_TYPES = ["release", "distribute", "refund"] as const;
 export type SettlementType = (typeof SETTLEMENT_TYPES)[number];
@@ -254,8 +261,8 @@ export type FinalityPolicy = typeof FINALITY_POLICY;
  *   `backend/docs/SCHEMA_VERSIONS.md`.
  */
 export const SCHEMA_VERSIONS = {
-  DATABASE: "20261001000001",
-  INDEXER: "20261001000001",
+  DATABASE: "20261123002425",
+  INDEXER: "20261123002425",
   OLDEST: "20260725000002",
   SUPPORTED_DATABASE_VERSIONS: [
     "20260725000002",
@@ -278,6 +285,14 @@ export const SCHEMA_VERSIONS = {
     "20260930000000",
     "20261001000000",
     "20261001000001",
+    "20261008000000",
+    "20261016000000",
+    "20261017000000",
+    "20261020000000",
+    "20261020010000",
+    "20261020011000",
+    "20261020012000",
+    "20261123002425",
   ],
   SUPPORTED_INDEXER_VERSIONS: [
     "20260725000002",
@@ -300,6 +315,14 @@ export const SCHEMA_VERSIONS = {
     "20260930000000",
     "20261001000000",
     "20261001000001",
+    "20261008000000",
+    "20261016000000",
+    "20261017000000",
+    "20261020000000",
+    "20261020010000",
+    "20261020011000",
+    "20261020012000",
+    "20261123002425",
   ],
 } as const;
 

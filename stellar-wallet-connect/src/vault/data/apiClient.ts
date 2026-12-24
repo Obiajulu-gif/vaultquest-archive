@@ -75,9 +75,35 @@ type SavedPoolApiRecord = {
   opens_at: string | null;
   locks_at: string | null;
   draws_at: string | null;
+  version?: number;
   created_at: string;
   updated_at: string;
 };
+
+export type SavedPoolEditChanges = Partial<
+  Omit<
+    Pick<
+      PoolSummary,
+      "name" | "status" | "tvl" | "asset" | "participantCount" | "expectedYield" | "prize" | "opensAt" | "locksAt" | "drawsAt"
+    >,
+    "prize"
+  >
+> & { prize?: string | null };
+
+export interface SavedPoolEditResolution {
+  version: number;
+  applied: string[];
+  rejected: Array<{
+    field: string;
+    winner: { edited_at: string; client_id: string };
+  }>;
+  unchanged: string[];
+}
+
+export interface SavedPoolEditResponse {
+  saved: SavedPoolEntry;
+  resolution: SavedPoolEditResolution;
+}
 
 type ActionApiRecord = {
   id: string;
@@ -108,6 +134,7 @@ export function toSavedPoolEntry(row: SavedPoolApiRecord): SavedPoolEntry {
     locksAt: row.locks_at,
     drawsAt: row.draws_at,
     walletAddress: row.wallet_address,
+    ...(typeof row.version === "number" ? { version: row.version } : {}),
     savedAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -158,9 +185,16 @@ function toTransactionStatus(row: ActionApiRecord): TransactionStatusView {
 async function parseJsonResponse<T>(res: Response, fallback: string): Promise<T> {
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-    throw new Error(body.error?.message ?? `${fallback} (${res.status})`);
+    throw new VaultApiError(body.error?.message ?? `${fallback} (${res.status})`, res.status);
   }
   return res.json() as Promise<T>;
+}
+
+export class VaultApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "VaultApiError";
+  }
 }
 
 export class VaultApiClient {
@@ -250,6 +284,61 @@ export class VaultApiClient {
       "Saving pool failed",
     );
     return toSavedPoolEntry(body.data.saved);
+  }
+
+  async editSavedPool(
+    poolId: string,
+    baseVersion: number,
+    changes: SavedPoolEditChanges,
+    options: { sessionToken: string; clientId: string; editedAt?: string; signal?: AbortSignal },
+  ): Promise<SavedPoolEditResponse> {
+    if (!poolId.trim()) throw new Error("A saved pool ID is required.");
+    if (!Number.isSafeInteger(baseVersion) || baseVersion < 0) {
+      throw new Error("A valid saved-pool version is required; refresh the list and retry.");
+    }
+    if (!options.sessionToken.trim()) throw new Error("A wallet session is required to edit saved pools.");
+    if (!options.clientId.trim()) throw new Error("A client ID is required to identify this editing tab.");
+
+    const payloadChanges = {
+      ...(changes.name !== undefined ? { pool_name: changes.name } : {}),
+      ...(changes.status !== undefined ? { status: changes.status } : {}),
+      ...(changes.tvl !== undefined ? { tvl: changes.tvl } : {}),
+      ...(changes.asset !== undefined ? { asset: changes.asset } : {}),
+      ...(changes.participantCount !== undefined ? { participant_count: changes.participantCount } : {}),
+      ...(changes.expectedYield !== undefined ? { expected_yield: changes.expectedYield } : {}),
+      ...(changes.prize !== undefined ? { prize: changes.prize } : {}),
+      ...(changes.opensAt !== undefined ? { opens_at: changes.opensAt } : {}),
+      ...(changes.locksAt !== undefined ? { locks_at: changes.locksAt } : {}),
+      ...(changes.drawsAt !== undefined ? { draws_at: changes.drawsAt } : {}),
+    };
+    if (Object.keys(payloadChanges).length === 0) {
+      throw new Error("At least one saved-pool field must be changed.");
+    }
+
+    const body = await parseJsonResponse<ApiEnvelope<{
+      saved: SavedPoolApiRecord;
+      resolution: SavedPoolEditResolution;
+    }>>(
+      await fetch(this.url(`/saved-pools/${encodeURIComponent(poolId)}`), {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${options.sessionToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          base_version: baseVersion,
+          client_id: options.clientId,
+          edited_at: options.editedAt ?? new Date().toISOString(),
+          changes: payloadChanges,
+        }),
+        signal: options.signal,
+      }),
+      "Editing saved pool failed",
+    );
+    return {
+      saved: toSavedPoolEntry(body.data.saved),
+      resolution: body.data.resolution,
+    };
   }
 
   async unsavePool(walletAddress: string, poolId: string, options?: { signal?: AbortSignal }): Promise<number> {

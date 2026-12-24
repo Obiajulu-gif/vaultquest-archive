@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.1.0",
+  "description": "Golden fixture for escrow settlement state and type conformance.",
+  "states": [
+    "Unresolved",
+    "Resolving",
+    "Resolved",
+    "Refunded",
+    "PendingVerification"
+  ],
+  "settlementTypes": [
+    "release",
+    "distribute",
+    "refund"
+  ]
+}

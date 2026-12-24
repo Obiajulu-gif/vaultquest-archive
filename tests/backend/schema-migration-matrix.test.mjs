@@ -113,6 +113,29 @@ describe("schema migration compatibility matrix and fixtures", () => {
     }
   });
 
+  it("archived round migration fixtures migrate with normal and retry paths", async () => {
+    for (const fx of fixtures.archivedRoundFixtures ?? []) {
+      let calls = 0;
+      const res = await executeMigrationFixture({
+        fixture: fx,
+        actor: admin,
+        maxRetries: fx.maxRetries ?? 2,
+        persistFn: async () => {
+          calls += 1;
+          if (calls <= (fx.failTimes ?? 0)) {
+            const err = new Error("transient archived-round migration timeout");
+            err.retryable = true;
+            throw err;
+          }
+        },
+      });
+
+      assert.equal(res.status, fx.expectedStatus);
+      assert.equal(res.record.status ?? "migrated", "migrated");
+      assert.equal(res.record.id, fx.roundId);
+    }
+  });
+
   it("authorization path: enforces read vs migrate RBAC and scopes across all authorization fixtures", async () => {
     for (const authFx of fixtures.authorizationFixtures) {
       if (authFx.allowed) {

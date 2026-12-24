@@ -31,6 +31,8 @@ export interface JobStore {
   list(params?: ListJobsParams): Promise<JobRecord[]>;
   /** Puts a dead job back in the queue with a fresh attempt budget. */
   requeueDead(id: string, now: Date): Promise<JobRecord | null>;
+  /** Optional lookup so a repeated enqueue is answered without a new admission check. */
+  findByIdempotencyKey?(idempotencyKey: string): Promise<JobRecord | null>;
 }
 
 /** Reference implementation; used by tests and single-process development. */
@@ -61,6 +63,11 @@ export class InMemoryJobStore implements JobStore {
     };
     this.jobs.set(job.id, job);
     return { job: clone(job), created: true };
+  }
+
+  async findByIdempotencyKey(idempotencyKey: string) {
+    const found = [...this.jobs.values()].find((j) => j.idempotencyKey === idempotencyKey);
+    return found ? clone(found) : null;
   }
 
   async claim({ workerId, now, visibilityTimeoutMs, limit }: ClaimOptions) {

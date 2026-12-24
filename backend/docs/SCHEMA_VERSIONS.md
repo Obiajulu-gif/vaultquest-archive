@@ -199,3 +199,23 @@ When changing a core response or record schema:
 5. Update this document if the version, deprecation status, or migration steps
    change.
 6. Note any migration steps in the pull request description.
+
+## Migration compatibility fixtures
+
+`tests/fixtures/schema-migrations/compatibility.json` lists database and indexer
+stamps with the verdict `getVersionMismatch` must give for each.
+`tests/schema-migration-fixtures.spec.ts` also fails when a folder under
+`prisma/migrations/` is newer than `SCHEMA_VERSIONS`, so **adding a migration
+means updating the constants in the same change**.
+
+### Moving the window to `20261123002425`
+
+The constants had stopped at `20261001000001`, so a fully migrated database was
+reported as newer than the build understood.
+
+- No data migration is needed, and `OLDEST` is unchanged, so databases that were
+  compatible before still are.
+- `INDEXER` moved with `DATABASE`, so projection status recommends one rebuild
+  after this deploys.
+- To roll back, revert the constants. Migrated databases will again be reported
+  as incompatible, but no data is affected.

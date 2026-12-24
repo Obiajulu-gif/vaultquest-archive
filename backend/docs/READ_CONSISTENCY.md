@@ -1,4 +1,4 @@
-# Read consistency during burst ingestion (#731)
+# Read consistency during burst ingestion (#731, #1314)
 
 This document is the consistency model for the action-ledger read APIs the
 dashboard depends on: `GET /actions`, `GET /dashboard/summary`,
@@ -84,3 +84,33 @@ Comparing a detail row's `updated_at` against the aggregate's watermark (as
 the aggregate?". Comparing two reads' `latest_ledger` values answers "did
 these two reads see the same ingestion generation?". Both are useful; they
 are not interchangeable.
+
+## Adding new read endpoints (#1314)
+
+`backend/src/services/snapshotReadService.ts` provides two ready-made helpers
+so new endpoints follow the same pattern without boilerplate:
+
+| Helper | Use when | Watermark accuracy |
+|---|---|---|
+| `readWithWatermark(prisma, tx => ...)` | endpoint combines ≥2 queries | exact — checkpoint read inside same snapshot |
+| `attachWatermark(prisma, () => singleQuery())` | endpoint is one `SELECT` | "at least this fresh" |
+
+Both return `{ data, watermark }`.  Add `watermark` to the response under
+`meta.watermark` (list endpoints) or top-level `watermark` (summary
+endpoints).  Do **not** run the checkpoint read outside these helpers — doing
+so risks reading a checkpoint from a later generation than the data.
+
+### Decision checklist for a new read endpoint
+
+1. Does the response combine data from more than one query?  
+   → Use `readWithWatermark`.
+
+2. Is the entire response a single `findMany` / `findUnique` / `groupBy`?  
+   → Use `attachWatermark`.
+
+3. Does the response already have a watermark from an upstream service (e.g.
+   `DashboardAggregateService`)?  
+   → Forward that watermark; do not issue a second checkpoint read.
+
+4. Is the endpoint purely administrative (no live-balance data shown to users)?  
+   → Watermark is optional; document the omission in the route's JSDoc.

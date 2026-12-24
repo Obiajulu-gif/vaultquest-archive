@@ -299,16 +299,58 @@ fn two_of_two_sigs_executes_release() {
     client.deposit(&admin, &500);
 
     let signer2 = Address::generate(&env);
-    let add_pid = client.propose(&admin, &ProposalAction::AddAdmin(signer2.clone()));
+    client.seed_admin(&admin, &signer2);
+    let recipient = Address::generate(&env);
+    let rel_pid =
+        client.propose(&admin, &ProposalAction::ReleaseEscrow(recipient.clone(), 200));
+
+    assert!(!client.approve(&signer2, &rel_pid));
+    skip_high_risk_delay(&env);
+    client.execute_proposal(&signer2, &rel_pid);
+
+    assert_eq!(client.pool().total_deposited, 300);
     assert_eq!(
-        client.try_approve(&admin, &add_pid),
-        Err(Ok(Error::AlreadySigned))
+        client.try_execute_proposal(&signer2, &rel_pid),
+        Err(Ok(Error::ProposalNotFound))
+    );
+}
+
+#[test]
+fn escrow_release_rejects_invalid_and_insufficient_reserve_paths() {
+    let (env, client, admin) = setup();
+    client.deposit(&admin, &500);
+    let recipient = Address::generate(&env);
+
+    assert_eq!(
+        client.try_propose(&admin, &ProposalAction::ReleaseEscrow(recipient.clone(), 0)),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_propose(&admin, &ProposalAction::ReleaseEscrow(recipient.clone(), 501)),
+        Err(Ok(Error::InvalidAction))
+    );
+}
+
+#[test]
+fn escrow_release_rejects_unauthorized_and_duplicate_approval_paths() {
+    let (env, client, admin) = setup();
+    client.deposit(&admin, &500);
+    client.seed_admin(&admin, &Address::generate(&env));
+    let recipient = Address::generate(&env);
+    let rando = Address::generate(&env);
+
+    assert_eq!(
+        client.try_propose(&rando, &ProposalAction::ReleaseEscrow(recipient.clone(), 100)),
+        Err(Ok(Error::Unauthorized))
     );
 
-    let recipient = Address::generate(&env);
-    let rel_pid = client.propose(&admin, &ProposalAction::ReleaseEscrow(recipient, 200));
+    let rel_pid =
+        client.propose(&admin, &ProposalAction::ReleaseEscrow(recipient.clone(), 100));
+    assert_eq!(
+        client.try_approve(&admin, &rel_pid),
+        Err(Ok(Error::AlreadySigned))
+    );
     assert_eq!(client.pool().total_deposited, 500);
-    let _ = rel_pid;
 }
 
 #[test]
@@ -2416,6 +2458,7 @@ fn settle_round_twice_fails() {
     client.seed_admin(&admin, &Address::generate(&env)); // #657: round-open requires >= Threshold admins
     let round_id = client.open_round(&admin);
     client.lock_round(&admin, &round_id);
+    client.add_yield(&admin, &100);
     client.settle_round(&admin, &round_id, &100, &0);
 
     assert_eq!(
@@ -2424,6 +2467,53 @@ fn settle_round_twice_fails() {
     );
     // First settlement's values are untouched by the rejected second call.
     assert_eq!(client.round(&round_id).realized_yield, 100);
+}
+
+#[test]
+fn settle_round_requires_sufficient_prize_reserve_and_retry_succeeds() {
+    let (env, client, admin) = setup();
+    client.seed_admin(&admin, &Address::generate(&env));
+    let round_id = client.open_round(&admin);
+    client.lock_round(&admin, &round_id);
+
+    assert_eq!(
+        client.try_settle_round(&admin, &round_id, &60, &40),
+        Err(Ok(Error::InsufficientPrizeReserve))
+    );
+
+    let round = client.round(&round_id);
+    assert_eq!(round.status, RoundStatus::Locked);
+    assert_eq!(round.realized_yield, 0);
+    assert_eq!(round.prize_reserve, 0);
+    assert_eq!(client.pool().distributable_yield, 0);
+
+    client.add_yield(&admin, &150);
+    client.settle_round(&admin, &round_id, &60, &40);
+
+    let round = client.round(&round_id);
+    assert_eq!(round.status, RoundStatus::Settled);
+    assert_eq!(round.realized_yield, 60);
+    assert_eq!(round.prize_reserve, 40);
+    assert_eq!(client.pool().distributable_yield, 50);
+}
+
+#[test]
+fn settle_round_rejects_unauthorized_caller_without_mutation() {
+    let (env, client, admin) = setup();
+    client.seed_admin(&admin, &Address::generate(&env));
+    let round_id = client.open_round(&admin);
+    client.lock_round(&admin, &round_id);
+    client.add_yield(&admin, &100);
+
+    let rando = Address::generate(&env);
+    assert_eq!(
+        client.try_settle_round(&rando, &round_id, &100, &0),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    let round = client.round(&round_id);
+    assert_eq!(round.status, RoundStatus::Locked);
+    assert_eq!(client.pool().distributable_yield, 100);
 }
 
 #[test]

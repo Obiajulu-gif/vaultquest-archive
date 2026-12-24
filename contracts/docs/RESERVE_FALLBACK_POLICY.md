@@ -235,6 +235,27 @@ fn execute_proposal(ResumeNormal) {
 
 ### Participant Communication
 
+### Prize Finalization Sufficiency (#1319)
+
+Before a locked round is settled, `realized_yield + prize_reserve` must not exceed
+`pool.distributable_yield`. The check is performed before round or pool storage
+is mutated.
+
+- Normal: a sufficiently funded payout is reserved atomically and the remaining
+  distributable yield is retained for later operations.
+- Failure: `InsufficientPrizeReserve` is returned, the round remains `Locked`,
+  and no reserve or round state is consumed.
+- Retry: fund the pool through `add_yield`, then retry `settle_round`; the
+  same payout can settle exactly once after the reserve is sufficient.
+- Authorization: only an approved signer may settle or add yield. Unauthorized
+  settlement attempts perform no mutation.
+- Idempotency: a second settlement of an already settled round returns
+  `RoundAlreadySettled` and cannot double-consume distributable yield.
+
+The reserve check protects principal and prevents prize claims from being
+finalized against unavailable yield. A permissionless timeout finalization
+continues to settle at zero payout and does not change distributable yield.
+
 **Events:**
 
 - `("round", "noyield")`: Round settled with zero yield

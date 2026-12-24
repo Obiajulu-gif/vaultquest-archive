@@ -258,6 +258,7 @@ pub enum Error {
     RandomnessSeedAlreadyRevealed = 85, // this signer already revealed their seed for this round (#715)
     RandomnessAlreadyResolved = 86, // this round's winning ticket has already been derived (#715)
     RevealWindowNotElapsed = 87, // fallback randomness requested before the reveal grace period passed (#715)
+    InsufficientPrizeReserve = 100, // round payout exceeds the pool's distributable yield (#1319)
     RandomnessNotResolved = 88, // select_round_winner called before a winning ticket was derived (#715)
     CanonicalOrderViolation = 89, // candidates submitted out of canonical order, or duplicated (#715)
     NotRoundParticipant = 90, // candidate address never made a round_deposit into this round (#715)
@@ -2899,8 +2900,22 @@ impl DripPool {
         if realized_yield < 0 || prize_reserve < 0 {
             return Err(Error::InvalidAmount);
         }
-        if realized_yield.checked_add(prize_reserve).is_none() {
-            return Err(Error::InvalidAmount);
+        let payout = realized_yield
+            .checked_add(prize_reserve)
+            .ok_or(Error::InvalidAmount)?;
+
+        let mut pool: Pool = env
+            .storage()
+            .instance()
+            .get(&DataKey::Pool)
+            .ok_or(Error::NotInitialized)?;
+
+        if payout > pool.distributable_yield {
+            env.events().publish(
+                (symbol_short!("round"), symbol_short!("reserve")),
+                (round_id, payout, pool.distributable_yield),
+            );
+            return Err(Error::InsufficientPrizeReserve);
         }
 
         let mut round = Self::load_round(&env, round_id)?;
@@ -2910,10 +2925,17 @@ impl DripPool {
             RoundStatus::Locked => {}
         }
 
+        pool.distributable_yield = pool
+            .distributable_yield
+            .checked_sub(payout)
+            .ok_or(Error::InsufficientPrizeReserve)?;
+
         round.realized_yield = realized_yield;
         round.prize_reserve = prize_reserve;
         round.status = RoundStatus::Settled;
         round.settled_at = Some(env.ledger().timestamp());
+        env.storage().instance().set(&DataKey::Pool, &pool);
+        Self::bump_instance(&env);
         Self::save_round(&env, &round);
 
         env.events().publish(

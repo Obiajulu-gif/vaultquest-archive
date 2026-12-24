@@ -74,6 +74,8 @@ export interface PoolSummary {
 
 export interface SavedPoolEntry extends PoolSummary {
   walletAddress: string;
+  /** Server revision used as the base for conflict-aware edits. Missing only in legacy cached entries. */
+  version?: number;
   /** Timestamp when the user saved the pool. */
   savedAt: string;
   /** Timestamp of the most recent save metadata update. */

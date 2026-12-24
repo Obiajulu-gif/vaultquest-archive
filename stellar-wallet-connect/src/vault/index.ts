@@ -14,7 +14,7 @@ export {
 } from "./contract/sandboxClient";
 export * from "./lib/format";
 export { useAccountView, usePoolAction, usePoolDetail, usePoolDiscovery, usePortfolioSummary, usePrizeViews, useRewardHistory, useSavedPools, useTransactionStatus, invalidatePoolActionQueries, useActivityExport, type AccountView, type AsyncResource, type PoolActionFlow, type PoolDetailResource, type PoolDiscoveryOptions, type PrizeViewsOptions, type SavedPoolsResource, type TransactionStatusResource, type ExportFormat, type ExportState, type ActivityExportOptions, type ActivityExportResult } from "./hooks";
-export { VaultApiClient, isTerminalTransaction, type PortfolioSummary, type PortfolioActivePosition, type PortfolioRecentActivity, type TransactionStatus, type TransactionStatusView } from "./data/apiClient";
+export { VaultApiClient, VaultApiError, isTerminalTransaction, type PortfolioSummary, type PortfolioActivePosition, type PortfolioRecentActivity, type SavedPoolEditChanges, type SavedPoolEditResolution, type SavedPoolEditResponse, type TransactionStatus, type TransactionStatusView } from "./data/apiClient";
 export { createVaultDataConfig, defaultVaultDataConfig, type VaultDataConfig, type VaultFeatureFlags, type VaultNetworkConfig } from "./data/config";
 export { vaultQueryClient, useVaultQuery, type QueryState, type QueryStatus } from "./data/queryClient";
 export { vaultQueryKeys, serializeQueryKey, type VaultQueryKey } from "./data/queryKeys";

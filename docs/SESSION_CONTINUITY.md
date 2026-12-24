@@ -74,6 +74,32 @@ const savePool = useCallback(
 );
 ```
 
+Saved-pool field edits use the authenticated `PATCH /saved-pools/:poolId`
+contract. `useSavedPools.editPool(poolId, changes, sessionToken)` submits the
+revision from the tab's loaded entry, a per-hook tab ID, and the edit timestamp.
+The backend remains the authority: disjoint edits merge, while a losing
+same-field edit is returned in `resolution.rejected` with the winning tab's
+stamp. The caller must show those rejected fields rather than claiming the
+whole edit won.
+
+Recovery behavior:
+
+- After an edit, the hook invalidates and refetches saved-pool data. The next
+  edit uses that updated revision.
+- If a conflict response rejects fields, retain the user's desired values and
+  explicitly re-submit them after reviewing the refreshed record; edits are
+  never blindly replayed.
+- A 409 response triggers a saved-pool refetch but remains an explicit error;
+  retry only after reviewing the refreshed revision. A 401 is not retried.
+- Cached entries created before version support have no `version`. The hook
+  refuses to edit these entries and asks for a refresh, rather than guessing a
+  base revision.
+- Session tokens are passed only in the `Authorization` header and are not
+  copied into persistent edit state. A 401 or 409 remains an explicit error.
+- Rollback requires no data migration: stop calling the client edit method and
+  the existing backend route remains unchanged. Version fields are additive
+  in API responses and older cached entries remain readable.
+
 #### 2. Conflict-Aware Operations Hook
 
 The `useConflictAwareOperation` hook provides conflict state management:

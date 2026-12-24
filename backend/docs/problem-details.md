@@ -32,3 +32,17 @@ problem media type causes incompatibilities. Server rollback restores the prior
 formatter and handler; stored records and authorization are unaffected. Routes
 that directly send error bodies retain their existing contracts and must adopt
 the central handler before receiving these formatting guarantees.
+
+
+## Correlation plugin regression (#1275)
+
+The correlation plugin's async `onSend` hook called its third argument
+(the payload) as if it were a `done` callback. The resulting TypeError made
+Fastify replace every body served through `buildApp` with its generic
+`{ statusCode, error, message }` fallback, which dropped problem details, the
+legacy `error` envelope and success bodies. The hook now returns the payload
+unchanged. `PAYLOAD_TOO_LARGE` (used by `AppError.payloadTooLarge`) also had no
+catalog entry and is now registered as a non-retryable `validation` problem.
+`tests/problemDetailsCorrelation.spec.ts` covers the normal, authorization,
+failure and retry paths through the plugin. No contract change: response
+shapes are the ones already documented above.

@@ -22,7 +22,10 @@ import {
   VaultApiClient,
   isTerminalTransaction,
   type PortfolioSummary,
+  type SavedPoolEditChanges,
+  type SavedPoolEditResponse,
   type TransactionStatusView,
+  VaultApiError,
 } from "./data/apiClient";
 import { defaultVaultDataConfig } from "./data/config";
 import { useVaultQuery, vaultQueryClient, type QueryState } from "./data/queryClient";
@@ -270,6 +273,7 @@ export function useAccountView(
 
 export interface SavedPoolsResource extends AsyncResource<SavedPoolEntry[]> {
   savePool: (pool: PoolSummary) => Promise<SavedPoolEntry>;
+  editPool: (poolId: string, changes: SavedPoolEditChanges, sessionToken: string) => Promise<SavedPoolEditResponse>;
   unsavePool: (poolId: string) => Promise<number>;
   /** Current version token for conflict detection */
   versionToken: VersionToken | null;
@@ -295,6 +299,10 @@ export function useSavedPools(
   const network = env.NEXT_PUBLIC_SOROBAN_NETWORK_PASSPHRASE || "standalone";
   const contractId = env.NEXT_PUBLIC_DRIP_POOL_CONTRACT_ID || "unknown";
   const storageKey = `vaultquest_watchlist_${network}_${contractId}_${walletAddress}`;
+  const editClientId = useMemo(
+    () => globalThis.crypto?.randomUUID?.() ?? `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    [],
+  );
 
   // Safe migration of legacy configurations
   useEffect(() => {
@@ -405,6 +413,35 @@ export function useSavedPools(
     [api, invalidateSavedPools, query, walletAddress, versionToken],
   );
 
+  const editPool = useCallback(
+    async (poolId: string, changes: SavedPoolEditChanges, sessionToken: string) => {
+      if (!walletAddress) throw new Error("Connect a wallet to edit saved pools.");
+      const saved = query.data?.find((entry) => entry.id === poolId);
+      if (!saved) throw new Error("Saved pool is not available; refresh the list and retry.");
+      if (saved.version === undefined) {
+        throw new Error("This saved-pool copy has no edit version; refresh the list before editing.");
+      }
+
+      let result: SavedPoolEditResponse;
+      try {
+        result = await api.editSavedPool(poolId, saved.version, changes, {
+          sessionToken,
+          clientId: editClientId,
+        });
+      } catch (error) {
+        if (error instanceof VaultApiError && error.status === 409) {
+          invalidateSavedPools();
+          query.refetch();
+        }
+        throw error;
+      }
+      invalidateSavedPools();
+      query.refetch();
+      return result;
+    },
+    [api, editClientId, invalidateSavedPools, query, walletAddress],
+  );
+
   const unsavePool = useCallback(
     async (poolId: string) => {
       if (!walletAddress) throw new Error("Connect a wallet to remove saved pools.");
@@ -439,12 +476,13 @@ export function useSavedPools(
       partialError: null,
       refetch: query.refetch,
       savePool,
+      editPool,
       unsavePool,
       versionToken: null,
     };
   }
 
-  return { ...resourceFromQuery(query), savePool, unsavePool, versionToken };
+  return { ...resourceFromQuery(query), savePool, editPool, unsavePool, versionToken };
 }
 
 export interface TransactionStatusResource extends AsyncResource<TransactionStatusView> {

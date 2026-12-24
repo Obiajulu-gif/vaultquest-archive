@@ -16,7 +16,8 @@ export const attachTxBody = z.object({
 
 export const cancelBody = z.object({
   error_code: z.string().min(1).max(64),
-  error_detail: z.string().max(1000).optional()
+  error_detail: z.string().max(1000).optional(),
+  wallet_address: walletSchema.optional()
 });
 
 export const actionCheckpointBody = z.object({

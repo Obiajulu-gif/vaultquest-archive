@@ -154,12 +154,16 @@ import { FailureEscalationService } from "./services/failureEscalation.js";
 import { maintainerOperationsRoutes, startMaintainerOperations } from "./routes/maintainerOperations.js";
 import { PublicStatusService } from "./services/publicStatusService.js";
 import { registerStatusRoutes } from "./routes/status.js";
+import type { KeyRing } from "./services/keyRotation.js";
 
 export type AppDeps = {
   prisma: PrismaClient;
   internalSecret: string;
-  /** API key for external-service endpoints (issue #273). Undefined disables enforcement. */
-  apiKey?: string;
+  /**
+   * API key for external-service endpoints (issue #273). Undefined disables enforcement.
+   * #1277: may be a KeyRing so a previous key stays valid during rotation.
+   */
+  apiKey?: string | KeyRing;
   logger?: Logger;
   cacheService?: CacheService;
   /** TTL (seconds) for the GET /api/categories cache entry (issue #485). */

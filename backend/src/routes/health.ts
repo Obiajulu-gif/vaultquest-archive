@@ -175,21 +175,26 @@ export const healthRoutes = (
             sync_lag: indexerHealth.sync_lag,
             ...(indexerHealth.message ? { message: indexerHealth.message } : {}),
           },
-          ...(depsReport
+          dependencies: depsReport
             ? {
-              dependencies: {
-                status: depsReport.status,
-                checkedAt: depsReport.checkedAt,
-                items: depsReport.dependencies.map((d) => ({
-                  name: d.name,
-                  status: d.status,
-                  required: d.required,
-                  latencyMs: d.latencyMs,
-                  remediation: d.remediation,
-                })),
-              },
+              status: depsReport.status,
+              checkedAt: depsReport.checkedAt,
+              degradedCount: depsReport.dependencies.filter((d) => d.status === "degraded").length,
+              unavailableCount: depsReport.dependencies.filter((d) => d.status === "unavailable").length,
+              items: depsReport.dependencies.map((d) => ({
+                name: d.name,
+                status: d.status,
+                required: d.required,
+                latencyMs: d.latencyMs,
+                remediation: d.remediation,
+              })),
             }
-            : {}),
+            : {
+              status: "unconfigured" as const,
+              degradedCount: 0,
+              unavailableCount: 0,
+              items: [],
+            },
         },
       };
 

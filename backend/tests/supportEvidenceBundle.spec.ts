@@ -197,6 +197,19 @@ describe("SupportEvidenceBundleService (#921)", () => {
   });
 
   describe("Authorization & Pseudonymization Path", () => {
+    it("preserves privacy-safe support export fields while excluding sensitive authorization metadata", () => {
+      const bundle = service.generateBundle(mockScope, sampleRecords, {
+        now: new Date("2026-10-16T12:00:00Z"),
+        bundleSalt: "privacy-safe-support-export-test",
+      });
+
+      expect(bundle.scope.ticketId).toBe(mockScope.ticketId);
+      expect(JSON.stringify(bundle)).not.toContain("SXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX");
+      expect(JSON.stringify(bundle)).not.toContain("bearer-secret-token-12345");
+      expect(JSON.stringify(bundle)).not.toContain("super-secret-user-pass");
+      expect(bundle.items.every((item) => item.recordId)).toBe(true);
+    });
+
     it("respects pseudonymizeWallets=false when maintainer has explicit full unredacted permission", () => {
       const scopeNoPseudo: InvestigationScope = {
         ...mockScope,

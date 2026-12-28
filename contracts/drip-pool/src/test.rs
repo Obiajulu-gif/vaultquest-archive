@@ -3213,6 +3213,26 @@ fn test_post_upgrade_smoke_tests_execution() {
     run_post_upgrade_smoke_tests(&env, &client, &admin, &token, &issuer);
 }
 
+#[test]
+fn post_upgrade_smoke_draw_claim_lifecycle() {
+    let (env, client, admin, token, issuer) = setup_with_token();
+    let user = Address::generate(&env);
+    issuer.mint(&user, &1_000);
+
+    client.join(&user);
+    client.deposit(&user, &500);
+
+    let round_id = setup_round_with_winner(&env, &client, &admin, &user, 500);
+    client.draw_winner(&admin, &round_id, &300);
+
+    assert_eq!(client.claim_reward(&user), 300);
+    assert_eq!(client.claim_reward(&user), 0);
+
+    skip_lockup(&env);
+    assert_eq!(client.withdraw(&user), 500);
+    assert_eq!(token.balance(&user), 1_300);
+}
+
 // ── #552: Populated-state upgrade rehearsal harness ───────────────────────
 
 #[test]
